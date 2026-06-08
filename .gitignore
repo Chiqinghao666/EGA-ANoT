@@ -13,6 +13,7 @@ data/**/e2types_bad.txt
 output/
 logs/
 rule_graph_scoring_outputs/
+safe_anot_outputs/
 
 # Local experiment scratch files
 *.log

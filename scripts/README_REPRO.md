@@ -156,6 +156,41 @@ python scripts/evaluate_rule_graph_scoring.py \
 rule_graph_scoring_outputs/
 ```
 
+## 7. 评估 Safe-AnoT 规则漂移感知与安全更新
+
+先跑一个小规模 smoke test：
+
+```bash
+python scripts/evaluate_safe_anot.py \
+  --dataset ICEWS14s \
+  --limit-times 10 \
+  --show-progress false \
+  --write-rows
+```
+
+完整运行：
+
+```bash
+python scripts/evaluate_safe_anot.py \
+  --dataset ICEWS14s \
+  --show-progress true \
+  --write-rows
+```
+
+该脚本会输出三类结果：
+
+```text
+baseline_temporal：原版 ANoT time error 分数
+safe_temporal：加入 rule drift / validity 后的 time error 分数
+safe_update：update / reject / quarantine 以及污染率等安全更新指标
+```
+
+输出文件会写到：
+
+```text
+safe_anot_outputs/
+```
+
 ## 可选：YAGO
 
 这些脚本也支持 `YAGO`。如果要跑 YAGO，把命令中的 `ICEWS14s` 替换为 `YAGO` 即可；评估脚本内部已经包含对应数据集的默认参数。

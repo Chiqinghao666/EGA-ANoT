@@ -312,6 +312,67 @@ class AnomalyDetector:
                 score += self.error_score(sub, pred, obj, time, 'out', project_1)# + self.error_score(obj, pred, sub, time, 'in', project_2)
 
         return score, proj_dict
+
+    def score_edge_temporal_drift_aware(
+        self,
+        edge,
+        validity_scorer,
+        hop=2,
+        max_span=100,
+        and_or='and',
+        max_step=2,
+        aux_score=True,
+        dsa=True,
+        max_rule=10000,
+        blame_edge=True,
+        file_type='test',
+        drift_mu=0.5,
+    ):
+        raw_score, proj_rules = self.score_edge_temporal(
+            edge,
+            hop=hop,
+            max_span=max_span,
+            and_or=and_or,
+            max_step=max_step,
+            aux_score=aux_score,
+            dsa=dsa,
+            max_rule=max_rule,
+            blame_edge=blame_edge,
+            file_type=file_type,
+        )
+        norm_score = float(1.0 / (1.0 + np.exp(-raw_score)))
+        matched_rule_edges = [
+            rule_edge
+            for rule_edge in proj_rules.keys()
+            if isinstance(rule_edge, tuple) and len(rule_edge) == 2
+        ]
+        if validity_scorer is None:
+            drift_context = {
+                "drift_context": 0.0,
+                "mean_validity": 1.0,
+                "min_validity": 1.0,
+                "max_drift": 0.0,
+                "matched_rule_edge_ids": [],
+                "rule_edge_details": [],
+            }
+        else:
+            drift_context = validity_scorer.context(matched_rule_edges, int(edge[3]))
+        adjusted_score = norm_score * (1.0 + float(drift_mu) * drift_context["drift_context"])
+        adjusted_score = float(np.clip(adjusted_score, 0.0, 1.0))
+        detail = {
+            "raw_score": float(raw_score),
+            "norm_score": float(norm_score),
+            "adjusted_score": adjusted_score,
+            "drift_context": float(drift_context["drift_context"]),
+            "mean_validity": float(drift_context["mean_validity"]),
+            "min_validity": float(drift_context["min_validity"]),
+            "max_drift": float(drift_context["max_drift"]),
+            "matched_rule_edge_ids": drift_context["matched_rule_edge_ids"],
+            "matched_rule_edge_count": float(len(matched_rule_edges)),
+            "rule_edge_details": drift_context["rule_edge_details"],
+            "proj_rules": proj_rules,
+        }
+        return adjusted_score, detail
     
     def score_edge_missing(self, edge, hop_c = 2, max_span_c = 100, max_span_t = 100, and_or = 'and', max_step = 2, aux_score = True, dsa = True, max_rule = 10000, blame_edge=True, file_type='test'):
         sub, pred, obj, time = edge
