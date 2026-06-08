@@ -1,12 +1,12 @@
-# ANoT / EGA-ANoT Reproduction Commands
+# ANoT / EGA-ANoT 复现命令
 
-Run all commands from the repository root.
+所有命令都在仓库根目录下执行。
 
-## Required Files
+## 必要文件
 
-The repository keeps only source code and small text data. Large generated pickles are intentionally ignored by git and must be regenerated.
+本仓库只提交源码和较小的文本数据。模型 pickle、异常样本 pickle、日志和输出目录都属于生成文件，不提交到 git，需要按下面命令重新生成。
 
-For `ICEWS14s`, the required input files are:
+对 `ICEWS14s` 来说，clone 后仓库里应当已经包含这些必要输入文件：
 
 ```text
 data/ICEWS14s/train.txt
@@ -17,7 +17,7 @@ data/ICEWS14s/relation2id.txt
 data/ICEWS14s/stat.txt
 ```
 
-The following files are generated during reproduction and are not committed:
+下面这些文件是复现过程中生成的，不需要手动复制，也不会提交到仓库：
 
 ```text
 data/ICEWS14s/types.txt
@@ -33,17 +33,17 @@ data/ICEWS14s/missing_errors.pickle
 data/ICEWS14s/test_and_valid_triples.pickle
 ```
 
-## 1. Environment
+## 1. 安装环境
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-`prefixspan` is required for the notebook-style type generation script.
+其中 `prefixspan` 是复刻作者 notebook 生成实体类型时需要的依赖。
 
-## 2. Generate ICEWS14s Entity Type Files
+## 2. 生成 ICEWS14s 实体类型文件
 
-Use the notebook-style generator for the reproduction path:
+使用复刻作者 notebook 逻辑的脚本：
 
 ```bash
 python scripts/generate_types_from_notebook.py \
@@ -51,7 +51,7 @@ python scripts/generate_types_from_notebook.py \
   --k 10
 ```
 
-This writes:
+该命令会生成：
 
 ```text
 data/ICEWS14s/types.txt
@@ -60,9 +60,9 @@ data/ICEWS14s/types_bad.txt
 data/ICEWS14s/e2types_bad.txt
 ```
 
-`graph.py` can read either `types_bad/e2types_bad` or `types/e2types`.
+我们已经改过 `graph.py`，它既能读取 `types_bad/e2types_bad`，也能回退读取 `types/e2types`。
 
-## 3. Build Graph, Static Model, and Temporal Model
+## 3. 构建 Graph、静态模型和时态模型
 
 ```bash
 python scripts/build_temporal_model.py \
@@ -72,7 +72,7 @@ python scripts/build_temporal_model.py \
   --temporal-passes 1
 ```
 
-This writes:
+该命令会生成：
 
 ```text
 data/ICEWS14s/graph.pickle
@@ -83,16 +83,16 @@ data/ICEWS14s/temporal_model.pickle
 data/ICEWS14s/temporal_model_new.pickle
 ```
 
-Expected ICEWS14s sanity check after model construction:
+ICEWS14s 构建完成后的 sanity check 大致应为：
 
 ```text
-temporal rule edges around 5064
-explained facts around 0.767
+temporal rule edges 约为 5064
+explained facts 约为 0.767
 ```
 
-## 4. Generate ICEWS14s Anomaly Files
+## 4. 生成 ICEWS14s 异常样本
 
-Use the paper-reproduction ratios confirmed in our reproduction notes:
+这里使用我们复现论文时确认的比例：
 
 ```bash
 python scripts/generate_anomalies.py \
@@ -104,7 +104,7 @@ python scripts/generate_anomalies.py \
   --time-span 200
 ```
 
-This writes:
+该命令会生成：
 
 ```text
 data/ICEWS14s/conceptual_errors.pickle
@@ -114,7 +114,7 @@ data/ICEWS14s/missing_errors.pickle
 data/ICEWS14s/test_and_valid_triples.pickle
 ```
 
-## 5. Evaluate Original ANoT Protocol
+## 5. 评估原版 ANoT 协议
 
 ```bash
 python scripts/evaluate_anot_valid_protocol.py \
@@ -123,11 +123,11 @@ python scripts/evaluate_anot_valid_protocol.py \
   --test-update true
 ```
 
-This evaluates original ANoT with valid-threshold selection and online update.
+该命令使用 valid set 选择阈值，并在扫描过程中进行 online update，用于复现原版 ANoT 的检测指标。
 
-## 6. Evaluate Rule-Graph Evidence Scoring
+## 6. 评估我们新增的 Rule-Graph Evidence Scoring
 
-Smoke test:
+先跑一个小规模 smoke test：
 
 ```bash
 python scripts/evaluate_rule_graph_scoring.py \
@@ -139,7 +139,7 @@ python scripts/evaluate_rule_graph_scoring.py \
   --max-evidence-rules 20
 ```
 
-Full run:
+完整运行：
 
 ```bash
 python scripts/evaluate_rule_graph_scoring.py \
@@ -150,12 +150,12 @@ python scripts/evaluate_rule_graph_scoring.py \
   --max-common-entities 50
 ```
 
-Output is written under:
+输出文件会写到：
 
 ```text
 rule_graph_scoring_outputs/
 ```
 
-## Optional: YAGO
+## 可选：YAGO
 
-The same scripts also support `YAGO`; replace `ICEWS14s` with `YAGO` and use the dataset-specific defaults inside the evaluation scripts.
+这些脚本也支持 `YAGO`。如果要跑 YAGO，把命令中的 `ICEWS14s` 替换为 `YAGO` 即可；评估脚本内部已经包含对应数据集的默认参数。
