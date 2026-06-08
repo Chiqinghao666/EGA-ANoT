@@ -1,0 +1,8 @@
+numpy
+scipy
+networkx
+tqdm
+scikit-learn
+numba
+memory_profiler
+prefixspan

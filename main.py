@@ -1,4 +1,5 @@
 import argparse
+import os
 from graph import Graph
 from model import Model
 from searcher import Searcher
@@ -34,7 +35,7 @@ def parse_args():
     parser.add_argument('--idify',
                         '-i',
                         type=str2bool,
-                        default=True,
+                        default=False,
                         required=False,
                         help='If True, then convert entities to integer ids for faster processing.')
     parser.add_argument('--verbosity',
@@ -46,11 +47,12 @@ def parse_args():
     parser.add_argument('--output_path',
                         '-o',
                         type=str,
-                        default='../output/',
+                        default='output/',
                         help='path for output and log files')
     return parser.parse_args()
 
 def main(args):
+    os.makedirs(args.output_path, exist_ok=True)
     graph = Graph(args.graph, idify=args.idify, verbose=args.verbosity > 0)
     if args.verbosity > 0:
         print('Graph loaded.')

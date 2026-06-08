@@ -13,7 +13,11 @@ import copy
 from numba import jit
 from tqdm import tqdm
 import multiprocessing as mp
-from memory_profiler import profile
+try:
+    from memory_profiler import profile
+except ImportError:
+    def profile(func):
+        return func
 
 class Searcher:
     '''

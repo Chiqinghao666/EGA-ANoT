@@ -1,6 +1,3 @@
-#typelist = open(os.path.join(ROOT_DIR, '../data/{}/types_bad.{}'.format(name, ext)), 'r')
-#label_map = open(os.path.join(ROOT_DIR, '../data/{}/e2types_bad.{}'.format(name, ext)), 'r')
-
 from tqdm import tqdm
 import numpy as np
 from collections import defaultdict
@@ -11,6 +8,12 @@ import itertools
 import sys
 import networkx as nx
 import _pickle as pickle
+
+def _open_existing(paths, mode='r'):
+    for path in paths:
+        if os.path.exists(path):
+            return open(path, mode)
+    raise FileNotFoundError('None of these files exist: {}'.format(paths))
 
 class Graph:
     '''
@@ -30,9 +33,28 @@ class Graph:
         2) ../data/name/e2types.txt node label mapping.
         '''
         ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-        edgelist = open(os.path.join(ROOT_DIR, '../data/{}/train.{}'.format(name, ext)), 'r')
-        typelist = open(os.path.join(ROOT_DIR, '../data/{}/types_bad.{}'.format(name, ext)), 'r')
-        label_map = open(os.path.join(ROOT_DIR, '../data/{}/e2types_bad.{}'.format(name, ext)), 'r')
+        data_roots = [
+            os.path.join(ROOT_DIR, 'data'),
+            os.path.join(ROOT_DIR, '../data'),
+        ]
+        edgelist = _open_existing([
+            os.path.join(data_root, name, 'train.{}'.format(ext))
+            for data_root in data_roots
+        ])
+        typelist = _open_existing([
+            os.path.join(data_root, name, 'types_bad.{}'.format(ext))
+            for data_root in data_roots
+        ] + [
+            os.path.join(data_root, name, 'types.{}'.format(ext))
+            for data_root in data_roots
+        ])
+        label_map = _open_existing([
+            os.path.join(data_root, name, 'e2types_bad.{}'.format(ext))
+            for data_root in data_roots
+        ] + [
+            os.path.join(data_root, name, 'e2types.{}'.format(ext))
+            for data_root in data_roots
+        ])
         self.name = name
         self.node_list = set()
         self.time_list = set()

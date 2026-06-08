@@ -149,9 +149,11 @@ class Model:
         edges = list()
         tree_rules = list()
         for rule in self.rules:
-            if type(rule) is tuple:
+            if type(rule) is tuple and len(rule) == 2:
                 parent, children = rule
                 rule = Rule(parent, children)
+            elif type(rule) is tuple:
+                continue
             self.plant_forest(rule)
             root_to_rule[rule.root].append(rule)
             tree_rules.append(rule)
@@ -209,21 +211,25 @@ class Model:
         '''
         rules = list()
         for rule in self.rules:
-            if type(rule) is tuple:
+            if type(rule) is tuple and len(rule) == 2:
                 parent, children = rule
                 rule = Rule(parent, children)
-            self.plant_forest(rule)
+                self.plant_forest(rule)
             rules.append(rule)
 
         ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
         pickle_outfile = os.path.join(ROOT_DIR, fname + '.pickle')
+        os.makedirs(os.path.dirname(pickle_outfile), exist_ok=True)
         with open(pickle_outfile, 'wb') as handle:
             pickle.dump(self, handle)
 
         rule_outfile = os.path.join(ROOT_DIR, fname + '.rules')
+        os.makedirs(os.path.dirname(rule_outfile), exist_ok=True)
         with open(rule_outfile, 'w') as f:
             for rule in rules:
-                if self.graph.idify:
+                if type(rule) is tuple:
+                    f.write('{}\n'.format(rule))
+                elif self.graph.idify:
                     f.write('{}\n'.format(rule.tuplify(id_to_node=self.graph.id_to_node, id_to_pred=self.graph.id_to_pred)))
                 else:
                     f.write('{}\n'.format(rule.tuplify()))
