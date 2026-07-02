@@ -16,7 +16,13 @@
 - [ ] Conceptual errors 和 Missing errors 有最终可解释结果。
 - [ ] 至少完成一个新数据集或新划分验证。
 - [ ] 完成 ablation 表。
-- [ ] 完成 agentic evidence workflow 的案例或指标。
+- [ ] 完成 agentic evidence workflow 的定量表，而不只是流程图。
+- [ ] 完成 agent candidate source 表：symbolic、contrastive、agent-assisted。
+- [ ] 完成 explanation faithfulness / verifier pass rate / trace completeness 指标。
+- [ ] Safe update 至少有程序化 router 定义和 update、reject、quarantine 三个真实 case。
+- [ ] 所有 test 结果来自 frozen rules、frozen weights 和 frozen thresholds。
+- [ ] 所有阈值在 valid 上确定，并在 test 前锁定。
+- [ ] 所有 LLM/agent 候选文件有 prompt version、model name、hash 和时间戳。
 
 ## 图表
 
@@ -33,6 +39,20 @@
 - [ ] ACM 模板可从 clean checkout 编译。
 - [ ] 不修改 `acmart.cls`。
 - [ ] PDF 中没有 TODO、Pending、placeholder、草稿备注。
+- [ ] DAI Research Track 页数要求重新核对，主文核心证据不依赖 appendix。
+- [ ] Abstract 中所有数字均能追溯到最终日志。
+
+## Double-blind 和 AI disclosure
+
+- [ ] 提交版 PDF、附录和补充材料均匿名。
+- [ ] 删除所有包含用户名的绝对路径、本地服务器路径和个人 GitHub 链接。
+- [ ] 公开仓库链接在双盲阶段匿名化。
+- [ ] PDF metadata 已清理。
+- [ ] 没有 hidden instructions to reviewers。
+- [ ] 没有 reviewer manipulation、fabricated results 或无法追溯结果。
+- [ ] Generative AI disclosure 已准备。
+- [ ] 所有 AI 辅助生成的文本、代码、实验设计和分析均由作者检查并理解。
+- [ ] 如果 agent/LLM 实质性参与候选规则生成或写作，disclosure 中如实说明。
 
 ## 人工化写作检查
 

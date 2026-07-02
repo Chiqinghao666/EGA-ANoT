@@ -21,7 +21,16 @@
 3. 至少一组冻结参数后的 fresh dataset 或 fresh split 结果，用于降低 test-set feedback 风险。
 4. Ablation：去掉 temporal displacement mining、去掉 conflict-aware evidence、去掉 agentic verifier、single-view 与 multi-view 对比。
 5. Agentic evidence 质量指标：evidence retrieval coverage、verifier pass rate、explanation faithfulness、update/reject/quarantine 分布。
+6. Agentic candidate source 表：symbolic、contrastive、agent-assisted 的 #Candidates、#Accepted、Mean MDL gain、Valid lift、Test Time AUC gain。
+7. Safe update case 表：update、reject、quarantine 各至少一个真实 ICEWS14s 或其他数据集例子。
 
 ## 写作边界
 
 当前论文草稿可以使用开发结果说明研究方向，但最终投稿版不能把未核验数字写成正式结论。最终主表中不能出现 Pending、TODO、空图或未核验 citation。
+
+## 冻结实验要求
+
+1. 所有 test 结果必须来自 frozen rules、frozen weights 和 frozen thresholds。
+2. 所有阈值和权重只允许在 valid split 上选择，并在 test 前锁定。
+3. 如果使用 LLM/agent 生成候选规则，必须记录 prompt version、model name、candidate file hash、生成时间和 verifier 输出。
+4. 如果 fresh split 或 fresh dataset 结果与开发结果不一致，论文应优先报告 frozen/fresh 结果，并把开发结果降级为分析。
