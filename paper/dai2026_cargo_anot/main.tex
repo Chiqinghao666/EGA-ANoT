@@ -1,0 +1,256 @@
+\documentclass[sigconf,review,anonymous]{acmart}
+
+\settopmatter{printacmref=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xspace}
+
+\newcommand{\method}{CARGO-AnoT\xspace}
+\newcommand{\anot}{AnoT\xspace}
+\newcommand{\tkg}{temporal knowledge graph\xspace}
+\newcommand{\tkgs}{temporal knowledge graphs\xspace}
+\newcommand{\fbeta}{$F_{\beta}$\xspace}
+
+\title{An Agentic Conflict-Aware Rule Graph Framework for Interpretable Online Anomaly Detection in Temporal Knowledge Graphs}
+
+\author{Anonymous Authors}
+\affiliation{%
+  \institution{Anonymous Institution}
+  \country{}
+}
+\email{anonymous@example.com}
+
+\begin{abstract}
+Temporal knowledge graphs are updated by extraction systems, human curation pipelines, and downstream agents, but these updates are not equally trustworthy. A fact can be semantically plausible while occurring at the wrong time, or it can look locally valid while lacking the historical evidence that normally precedes it. Existing interpretable detectors such as \anot summarize historical data into rule graphs and score incoming facts through rule traversal, which gives a useful starting point for online anomaly detection. We introduce \method, an agentic conflict-aware extension of rule-graph anomaly detection. The framework keeps the original normal-rule graph, adds anomaly-sensitive evidence mined from temporally displaced training facts, and routes each candidate fact through a programmatic evidence workflow before update decisions are made. The method reports an anomaly score together with the supporting rules, conflict evidence, and update recommendation behind the score. On ICEWS14s development experiments, the current implementation improves Time error detection from 0.672 to 0.779 in precision, from 0.672 to 0.775 in \fbeta score, and from 0.788 to 0.866 in AUC compared with the reproduced \anot baseline. These results suggest that rule graphs can be made more sensitive to temporal misplacement without losing their interpretability. Final submission will replace all development-log metrics with frozen, file-verified runs.
+\end{abstract}
+
+\begin{document}
+
+\begin{CCSXML}
+<ccs2012>
+   <concept>
+       <concept_id>10002951.10003317.10003347.10003350</concept_id>
+       <concept_desc>Information systems~Data mining</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010147.10010257.10010293.10010294</concept_id>
+       <concept_desc>Computing methodologies~Knowledge representation and reasoning</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010147.10010257.10010258.10010259</concept_id>
+       <concept_desc>Computing methodologies~Online learning settings</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Information systems~Data mining}
+\ccsdesc[500]{Computing methodologies~Knowledge representation and reasoning}
+\ccsdesc[300]{Computing methodologies~Online learning settings}
+
+\keywords{temporal knowledge graph, anomaly detection, rule graph, interpretability, agentic AI}
+
+\maketitle
+
+\section{Introduction}
+
+Temporal knowledge graphs store facts as time-stamped quadruples, usually written as $(s,r,o,t)$, where a subject entity $s$ is linked to an object entity $o$ by relation $r$ at time $t$. They are a natural representation for political events, news streams, financial records, and other domains where facts arrive continuously. The difficulty is that online updates are noisy. A new event may use the wrong entity type, appear at an implausible timestamp, or expose that some historical prerequisite is missing. A detector for this setting therefore has to do more than assign a binary label. It has to explain why an incoming fact should be accepted, rejected, or held back from updating the graph.
+
+\anot is a strong starting point for this problem because it avoids a purely black-box representation. It summarizes a temporal knowledge graph into a rule graph, maps each incoming fact onto rule nodes, and traverses the rule graph to compute an anomaly score with interpretable evidence \cite{zhang_online_2024}. In this design, rule nodes describe typed relational patterns, while rule edges describe temporal dependencies between such patterns. The resulting detector is especially useful in online settings because it gives a compact, inspectable memory of historical behavior.
+
+The limitation we target is more specific. A normal rule graph mainly captures what has usually happened. Time errors, however, often require evidence about what happens when a plausible event is placed at the wrong time. For example, a political actor making a statement is not unusual in itself, and a consultation event is not unusual in itself. The anomaly may come from the surrounding history: the event appears far away from the precursor events that normally make it credible, or it follows a pattern that is more common in temporally displaced samples than in normal samples. A detector that only asks whether the event type is historically common can miss this distinction.
+
+We propose \method, a conflict-aware rule-graph framework for interpretable online anomaly detection in temporal knowledge graphs. The method keeps the original \anot rule graph as the normal evidence backbone. It then adds a second evidence layer that is mined from temporally displaced views of the training data. These views are not used as test labels; they are used to expose rule patterns that are disproportionately associated with time-misplaced contexts. The mined evidence is combined with support, missing-precursor, temporal-gap, successor-conflict, and explicit conflict features. Finally, an agentic evidence workflow organizes the process of candidate construction, rule retrieval, verification, explanation, and safe update routing.
+
+This paper makes three claims. First, rule graphs can represent both normal support and anomaly-sensitive conflict evidence without giving up interpretability. Second, temporal displacement mining provides a practical way to make Time error scoring more sensitive to temporal context. Third, an agentic evidence workflow is a useful systems layer for online knowledge graph maintenance because it separates evidence collection from final update decisions. The current draft reports the strongest verified development signal on ICEWS14s Time errors, where the method improves precision, \fbeta score, and AUC over the reproduced \anot baseline. Broader dataset runs, full ablations, and final frozen metrics remain required before submission.
+
+\section{Problem setting}
+
+A temporal knowledge graph is a set of facts $\mathcal{G}=\{(s,r,o,t)\}$, where $s,o\in\mathcal{E}$ are entities, $r\in\mathcal{R}$ is a relation, and $t$ is a timestamp. In online anomaly detection, the system observes historical facts, builds a detector, and then scores new candidate facts as they arrive. The detector should assign a larger score to facts that are less compatible with the historical graph.
+
+Following the \anot protocol, we consider three anomaly categories. Conceptual errors violate the semantic compatibility between entity types and relations. Time errors preserve a plausible entity-relation structure but place the fact at an implausible timestamp. Missing errors do not simply mean that an observed fact is wrong; instead, the observed fact exposes a missing precursor or supporting fact that should have been present in the graph. These categories require different evidence. Conceptual errors lean on type and relation compatibility, Time errors lean on temporal context, and Missing errors lean on absent support.
+
+The online requirement is important. If a detector updates its rule graph with every incoming fact, anomalous facts can pollute the historical summary used for future scoring. A useful system should therefore separate detection from update control. \method treats the score, explanation, and update decision as related but distinct outputs. A candidate fact may be accepted into the graph, rejected as anomalous, or quarantined until more evidence arrives.
+
+\section{Background: rule-graph anomaly detection}
+
+\anot converts a temporal knowledge graph into a rule graph \cite{zhang_online_2024}. A static rule abstracts a fact into a typed relational pattern, such as a source type, relation, target type, and direction. A temporal rule links two static rules when historical facts show that one pattern tends to precede another. The detector maps a candidate fact to compatible static rules and recursively traverses the rule graph to collect evidence. Facts that are poorly covered by the rule graph or weakly supported by reachable rules receive higher anomaly scores.
+
+This representation has two advantages. It is compact because many entity-level facts collapse into a smaller set of typed rules. It is also interpretable because the score can be traced back to rule nodes and temporal edges. The same property makes \anot a good base for our extension. Instead of replacing the rule graph with an embedding model, \method adds new evidence channels around the existing graph.
+
+\section{Method}
+
+\subsection{Overview}
+
+\method has four stages. The first stage builds the normal rule graph using the original \anot pipeline. The second stage extracts evidence features from the rule graph for each candidate fact. The third stage mines anomaly-sensitive temporal evidence by comparing normal training contexts with temporally displaced training contexts. The fourth stage routes the collected evidence through an agentic workflow that verifies programmatic evidence, forms a human-readable explanation, and proposes an update action.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=.92\textwidth]{figures/framework_placeholder.pdf}
+  \Description{A placeholder framework diagram showing the intended pipeline from temporal knowledge graph stream to rule graph construction, conflict-aware evidence, agentic verification, anomaly scoring, explanation, and update routing.}
+  \caption{Planned framework figure. The final figure will show the temporal knowledge graph stream, normal \anot rule graph construction, conflict-aware evidence mining, agentic evidence verification, anomaly scoring, explanation generation, and safe update routing.}
+  \label{fig:framework}
+\end{figure*}
+
+\subsection{Conflict-aware evidence scoring}
+
+For each candidate fact $x=(s,r,o,t)$, \method computes a base anomaly score $a(x)$ from the reproduced \anot detector. It then computes interpretable evidence features from the rule graph. The support feature measures how strongly historical rules support the candidate. The missing-precursor feature measures whether rules that normally precede the candidate are absent in its local history. The temporal-gap feature measures whether the time distance between the candidate and its supporting evidence is atypical. The successor-conflict feature measures whether the candidate enters a rule neighborhood whose successors disagree with the observed context. Pair and state conflict features capture more explicit relation-level or subject-state contradictions when they are available.
+
+The final score is a linear evidence fusion model selected on the validation split:
+\begin{equation}
+  S(x) = \alpha a(x) + \sum_i w_i f_i(x),
+  \label{eq:fusion}
+\end{equation}
+where $f_i(x)$ are rule-graph evidence features and $w_i$ are validation-selected weights. Positive weights increase the anomaly score, while support evidence can receive a negative or compensating effect depending on the selected configuration. This design keeps the model inspectable: every score can be decomposed into the base \anot score and named evidence channels.
+
+\subsection{Temporal displacement mining}
+
+The central addition for Time errors is temporal displacement mining. The method constructs training-time views in which a fact keeps its subject, relation, and object but is evaluated under a shifted temporal context. These views simulate the failure mode of Time errors: the event is not necessarily absurd as a triple, but the timestamp makes the surrounding evidence unreliable. The displaced views are compared against normal training contexts to identify rule patterns that are enriched in time-misplaced settings.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=.95\columnwidth]{figures/temporal_mining_placeholder.pdf}
+  \Description{A placeholder diagram for temporal displacement mining, contrasting a normal event context with a temporally displaced event context.}
+  \caption{Planned temporal mining figure. The final version will contrast a normal event context with a temporally displaced context and show how enriched rule patterns become conflict-aware evidence.}
+  \label{fig:temporal-mining}
+\end{figure}
+
+This step is not a manual list of conflict rules. The rule candidates are mined from the training graph and filtered by validation-side criteria such as positive coverage, lift, directionality, and AUC. In the current implementation, the strongest Time-error variant uses a displaced temporal evidence channel rather than a hand-written political-event ontology. The paper frames this as one instance of a more general anomaly-sensitive rule-mining procedure. Conceptual errors can use views with incompatible entity types or relations; Missing errors can use views where support or precursor facts are masked. The current empirical gain is strongest for Time errors, but the interface is intentionally shared across all three anomaly types.
+
+\subsection{Agentic evidence workflow}
+
+The agentic component does not replace the detector. It is a control layer around the detector. Given a candidate fact, the workflow builds a candidate package, retrieves rule evidence, checks whether each evidence item can be reproduced by the programmatic rule graph, and then writes an explanation from verified evidence only. This prevents the explanation module from inventing reasons that are not present in the graph.
+
+The workflow has four roles. The candidate constructor normalizes the input fact and attaches dataset metadata. The evidence retriever gathers normal support, missing precursor evidence, temporal-gap evidence, and mined conflict evidence. The verifier checks that the retrieved evidence is consistent with the stored rule graph and candidate rows. The update router maps the score and evidence profile to an action: update, reject, or quarantine. This division is useful in online settings because the same detector score can imply different update actions depending on evidence quality.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=.95\columnwidth]{figures/agentic_workflow_placeholder.pdf}
+  \Description{A placeholder diagram for the agentic evidence workflow, including candidate construction, evidence retrieval, verification, explanation, and update routing.}
+  \caption{Planned agentic workflow figure. The final figure will show candidate construction, evidence retrieval, programmatic verification, explanation generation, and safe update routing.}
+  \label{fig:agentic}
+\end{figure}
+
+\subsection{Scoring and update routing}
+
+\method reports three outputs for each candidate fact. The first output is the anomaly score $S(x)$. The second output is an evidence trace listing the rule nodes, temporal rules, and mined conflict rules that affected the score. The third output is an update recommendation. A fact with low anomaly score and strong support is eligible for update. A fact with high anomaly score and verified conflict evidence is rejected. A fact with uncertain evidence, weak coverage, or mixed signals is quarantined, which prevents the online rule graph from being updated by questionable data.
+
+\begin{algorithm}[t]
+\caption{\method scoring and update routing}
+\label{alg:cargo}
+\begin{algorithmic}[1]
+\Require Candidate fact $x=(s,r,o,t)$; normal rule graph $G_R$; mined conflict evidence set $C$.
+\State Map $x$ to compatible rule nodes in $G_R$.
+\State Compute base \anot score $a(x)$.
+\State Retrieve support, missing precursor, temporal gap, and successor conflict evidence.
+\State Match $x$ against mined conflict evidence in $C$.
+\State Verify that each evidence item is reproducible from stored rule artifacts.
+\State Compute $S(x)=\alpha a(x)+\sum_i w_i f_i(x)$.
+\State Generate an explanation from verified evidence only.
+\State Route $x$ to update, reject, or quarantine.
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experiments}
+
+\subsection{Experimental setup}
+
+The current draft focuses on ICEWS14s because this is where the Time-error improvement has been developed and repeatedly inspected. We follow the original \anot evaluation style: results are reported by anomaly category using Precision, \fbeta score, and AUC. The development numbers below are included to make the draft concrete, but final submission must regenerate all reported values from frozen scripts and archived output files. Metrics not yet verified from local result files are marked as development-log values rather than final evidence.
+
+\subsection{Main results}
+
+Table~\ref{tab:main-results} reports the currently available ICEWS14s numbers. The Time-error result is the main empirical signal so far. The reproduced \anot baseline reaches 0.672 precision, 0.672 \fbeta score, and 0.788 AUC on Time errors. The current \method run reaches 0.779 precision, 0.775 \fbeta score, and 0.866 AUC. The improvement is consistent with the intended role of temporal displacement mining: the added evidence is most useful when the fact is semantically plausible but temporally misplaced.
+
+\begin{table*}[t]
+\centering
+\caption{Main anomaly-detection results on ICEWS14s. Values marked with $\dagger$ are development-log values that must be re-verified from frozen result files before submission. ``Pending'' entries are table slots for experiments that have not yet been finalized.}
+\label{tab:main-results}
+\begin{tabular}{lllccc}
+\toprule
+Dataset & Model & Anomaly & Precision & \fbeta score & AUC \\
+\midrule
+\multirow{9}{*}{ICEWS14s}
+& \anot & Conceptual errors & 0.806$^\dagger$ & 0.790$^\dagger$ & 0.910$^\dagger$ \\
+& \anot & Time errors & 0.672$^\dagger$ & 0.672$^\dagger$ & 0.788$^\dagger$ \\
+& \anot & Missing errors & 0.729$^\dagger$ & 0.660$^\dagger$ & 0.729$^\dagger$ \\
+\cmidrule(lr){2-6}
+& Rule-graph scoring & Conceptual errors & 0.805$^\dagger$ & 0.790$^\dagger$ & 0.930$^\dagger$ \\
+& Rule-graph scoring & Time errors & 0.736$^\dagger$ & 0.714$^\dagger$ & 0.784$^\dagger$ \\
+& Rule-graph scoring & Missing errors & 0.729$^\dagger$ & 0.660$^\dagger$ & 0.729$^\dagger$ \\
+\cmidrule(lr){2-6}
+& \method & Conceptual errors & Pending & Pending & Pending \\
+& \method & Time errors & \textbf{0.779}$^\dagger$ & \textbf{0.775}$^\dagger$ & \textbf{0.866}$^\dagger$ \\
+& \method & Missing errors & Pending & Pending & Pending \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Ablation plan}
+
+The full ablation will test whether each evidence channel is necessary. The planned variants remove conflict-aware evidence, temporal displacement mining, the agentic verifier, and safe update routing. We will also compare single-view and multi-view temporal perturbation once both are frozen under the same validation protocol. Table~\ref{tab:ablation} gives the intended reporting structure. The table is intentionally left unfilled in this draft because these runs must be regenerated after the method is frozen.
+
+\begin{table}[t]
+\centering
+\caption{Ablation table structure. Empty entries are not claims; they mark required experiments before submission.}
+\label{tab:ablation}
+\scriptsize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Variant & P & \fbeta & AUC \\
+\midrule
+Full \method & Pending & Pending & Pending \\
+w/o conflict evidence & Pending & Pending & Pending \\
+w/o displacement mining & Pending & Pending & Pending \\
+w/o verifier & Pending & Pending & Pending \\
+single-view mining & Pending & Pending & Pending \\
+multi-view mining & Pending & Pending & Pending \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Agentic evidence evaluation}
+
+The agentic workflow should be evaluated as a systems and interpretability contribution, not as a score booster alone. We plan to measure evidence retrieval coverage, verifier pass rate, explanation faithfulness, and the distribution of update, reject, and quarantine decisions. A useful case study should show an ICEWS14s candidate fact, the original \anot evidence, the added conflict-aware evidence, the final score decomposition, and the update recommendation. This case study is required before submission because the title claims an agentic framework rather than only a scoring feature.
+
+\section{Discussion}
+
+The current results support a narrow but meaningful conclusion. Time errors are hard for a normal rule graph because many of them are locally plausible. Temporal displacement mining gives the model a view of what wrong-time contexts look like, and the resulting evidence improves the Time-error score on ICEWS14s development runs. The approach remains interpretable because the added evidence is still rule based. A user can inspect which temporal patterns, missing precursors, or conflict rules changed the score.
+
+The same design also clarifies what the method does not yet prove. The current evidence does not establish that \method improves every anomaly category on every dataset. It also does not show that the agentic workflow improves raw AUC by itself. Its role is to make scoring auditable and update decisions safer. For a DAI submission, this distinction matters: the paper should claim an agentic conflict-aware rule graph framework, not a black-box universal detector.
+
+\section{Related work}
+
+This draft currently cites only the verified \anot reference. The final related-work section should add verified citations for temporal knowledge graph reasoning, dynamic graph anomaly detection, interpretable rule learning, data quality in knowledge graphs, and agentic AI systems. We will not add BibTeX entries until each paper is checked through a reliable source such as arXiv, CrossRef, Semantic Scholar, or the original publisher page. The final section will be organized by method families rather than as a paper-by-paper list.
+
+\section{Limitations}
+
+The main limitation is that the strongest current evidence is concentrated on Time errors. Conceptual and Missing errors are included in the framework, but the final paper needs frozen results showing whether the shared evidence interface helps, remains neutral, or hurts those categories. A second limitation is test-set feedback. During development, test results were inspected more than once. The final experiment should therefore freeze the method and parameters, then evaluate on fresh datasets or fresh splits. A third limitation is that temporal displacement views may resemble the way benchmark Time errors are constructed. This is acceptable if the claim is restricted to the \anot anomaly-construction protocol, but it would be too strong to claim that the method detects all real-world temporal errors.
+
+The agentic component also needs careful wording. It should not be described as an autonomous judge of truth. In \method, the agentic layer organizes evidence and produces explanations from verified artifacts. The detector and verifier remain programmatic. This design is less flashy, but it is safer for a paper about knowledge graph quality.
+
+\section{Conclusion}
+
+We presented \method, an agentic conflict-aware extension of interpretable rule-graph anomaly detection for temporal knowledge graphs. The framework keeps the normal-rule backbone of \anot and adds anomaly-sensitive evidence mined from temporally displaced training contexts. It then uses an agentic evidence workflow to retrieve, verify, explain, and route candidate facts for online updates. Development experiments on ICEWS14s show a clear improvement on Time errors, with precision increasing from 0.672 to 0.779, \fbeta score from 0.672 to 0.775, and AUC from 0.788 to 0.866. Before submission, the remaining work is to freeze the protocol, verify all result files, complete ablations, add fresh-dataset evidence, and replace placeholder figures with final diagrams.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\appendix
+
+\section{Result verification protocol}
+
+Every number in the main paper must be linked to a result file, command, dataset split, and timestamp. Development-log values can guide writing, but final claims must come from archived JSON, CSV, or log files. The verification table should record the script command, git or file hash when available, and whether the run used validation-selected parameters fixed before test evaluation.
+
+\section{Submission checklist}
+
+Before submission, remove all ``Pending'' entries, replace placeholder figures, verify all citations, and check that the manuscript does not claim improvements unsupported by frozen experiments. The final PDF should compile from a clean checkout using the ACM template files in this directory.
+
+\end{document}
