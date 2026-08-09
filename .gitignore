@@ -1,0 +1,20 @@
+.DS_Store
+.ipynb_checkpoints/
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Generated model/anomaly artifacts. Regenerate them with scripts/README_REPRO.md.
+data/**/*.pickle
+data/**/types.txt
+data/**/types_bad.txt
+data/**/e2types.txt
+data/**/e2types_bad.txt
+output/
+logs/
+rule_graph_scoring_outputs/
+safe_anot_outputs/
+
+# Local experiment scratch files
+*.log
+*.tmp
