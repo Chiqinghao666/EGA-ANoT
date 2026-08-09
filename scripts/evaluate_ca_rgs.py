@@ -1589,7 +1589,11 @@ def main():
         help="Missing-only calibration. temporal_oof selects a model and threshold with chronological valid folds.",
     )
     parser.add_argument("--missing-oof-folds", type=int, default=4)
-    parser.add_argument("--calibrator-c-grid", default="0.1")
+    parser.add_argument(
+        "--calibrator-c-grid",
+        default="0.01,0.03,0.1,0.3,1.0",
+        help="Regularization candidates for validation-only logistic/temporal-OOF calibration.",
+    )
     parser.add_argument(
         "--ablation",
         choices=[

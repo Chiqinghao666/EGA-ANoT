@@ -18,6 +18,8 @@ python scripts/evaluate_ca_rgs.py \
 
 若不传 `--enable-hdtb-evidence`，原 CA-RGS 特征集合和结果路径保持不变。artifact 的训练文件、训练图和 artifact SHA256 都写入 metadata/result registry；HDTB 权重仍由既有 CA-RGS valid 搜索确定，test 不参与规则构建或权重选择。
 
+ICEWS14s 强基线复现使用 `conceptual_error_rules/ICEWS14s_conceptual_filtered_relaxed.json`、Missing temporal OOF 的 `--missing-oof-folds 4` 与 C 网格 `0.01,0.03,0.1,0.3,1.0`。HDTB 比较必须保持这些设置，不能用普通 grid 融合器代替。
+
 ## MDL-guided Conflict Rule Mining
 
 第一阶段只挖 relation-level pair conflict rules。训练图上的 MDL suppression 只负责生成候选规则；候选规则必须再经过 valid 集异常富集筛选，test 集只用于最终一次评估。
