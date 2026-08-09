@@ -712,7 +712,7 @@ def calibrate_missing_temporal_oof(
     if (
         best_without_hdtb is not None
         and "hdtb_missing_evidence" in best[5]["selected_features"]
-        and best[8]["f05"] < best_without_hdtb[8]["f05"] + float(hdtb_min_valid_gain)
+        and not hdtb_candidate_passes_guard(best[8], best_without_hdtb[8], hdtb_min_valid_gain)
     ):
         selected = best_without_hdtb
     _, _, _, _, _, selected_spec, oof_threshold, oof_positive_rate, oof_summary, fold_summaries = selected
@@ -922,6 +922,15 @@ def _candidate_score_tuple(valid_summary, model_complexity):
         valid_summary["precision"],
         valid_summary["auc"] if not np.isnan(valid_summary["auc"]) else -1.0,
         -float(model_complexity),
+    )
+
+
+def hdtb_candidate_passes_guard(candidate_summary, baseline_summary, min_f05_gain):
+    """Require a real validation Pareto improvement before replacing CA-RGS."""
+    return (
+        candidate_summary["f05"] >= baseline_summary["f05"] + float(min_f05_gain)
+        and candidate_summary["precision"] >= baseline_summary["precision"]
+        and candidate_summary["auc"] >= baseline_summary["auc"]
     )
 
 
@@ -1137,7 +1146,7 @@ def calibrate_conceptual_fair_select(valid_rows, test_rows, feature_names, show_
     if (
         best_without_hdtb is not None
         and "hdtb_conceptual_evidence" in best[1]["selected_features"]
-        and best[2]["f05"] < best_without_hdtb[2]["f05"] + float(hdtb_min_valid_gain)
+        and not hdtb_candidate_passes_guard(best[2], best_without_hdtb[2], hdtb_min_valid_gain)
     ):
         selected = best_without_hdtb
     _, selected_spec, holdout_summary = selected

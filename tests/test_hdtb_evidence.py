@@ -108,3 +108,12 @@ def test_hdtb_candidates_extend_but_do_not_replace_strong_calibration_candidates
     specs = _missing_model_candidate_specs(("support_feature", "hdtb_missing_evidence"), (0.1,))
     assert any("hdtb_missing_evidence" in item["selected_features"] for item in specs)
     assert any("hdtb_missing_evidence" not in item["selected_features"] for item in specs)
+
+
+def test_hdtb_guard_requires_valid_pareto_improvement():
+    from scripts.evaluate_ca_rgs import hdtb_candidate_passes_guard
+
+    baseline = {"f05": 0.70, "precision": 0.80, "auc": 0.90}
+    assert hdtb_candidate_passes_guard({"f05": 0.703, "precision": 0.80, "auc": 0.90}, baseline, 0.002)
+    assert not hdtb_candidate_passes_guard({"f05": 0.703, "precision": 0.79, "auc": 0.91}, baseline, 0.002)
+    assert not hdtb_candidate_passes_guard({"f05": 0.701, "precision": 0.81, "auc": 0.91}, baseline, 0.002)
