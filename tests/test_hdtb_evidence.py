@@ -92,3 +92,19 @@ def test_missing_hdtb_support_has_positive_anomaly_direction():
     from scripts.evaluate_ca_rgs import feature_sign
 
     assert feature_sign("hdtb_missing_evidence", "missing") == 1.0
+
+
+def test_hdtb_candidates_extend_but_do_not_replace_strong_calibration_candidates():
+    from scripts.evaluate_ca_rgs import _missing_model_candidate_specs, conceptual_fair_feature_sets
+
+    conceptual_base = conceptual_fair_feature_sets(("conceptual_pair_unseen_feature",))
+    assert set(conceptual_base) == {"novelty", "novelty_type", "novelty_role", "novelty_type_role", "rule_context"}
+    conceptual_hdtb = conceptual_fair_feature_sets(
+        ("conceptual_pair_unseen_feature", "hdtb_conceptual_evidence")
+    )
+    assert "novelty" in conceptual_hdtb
+    assert "novelty_hdtb" in conceptual_hdtb
+
+    specs = _missing_model_candidate_specs(("support_feature", "hdtb_missing_evidence"), (0.1,))
+    assert any("hdtb_missing_evidence" in item["selected_features"] for item in specs)
+    assert any("hdtb_missing_evidence" not in item["selected_features"] for item in specs)

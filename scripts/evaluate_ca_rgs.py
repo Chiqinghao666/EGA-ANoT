@@ -646,6 +646,7 @@ def calibrate_missing_temporal_oof(
     folds=4,
     min_recall=0.0,
     show_progress=False,
+    hdtb_min_valid_gain=0.002,
 ):
     y_valid = labels(valid_rows)
     y_test = labels(test_rows)
@@ -659,6 +660,7 @@ def calibrate_missing_temporal_oof(
         disable=not show_progress,
     )
     best = None
+    best_without_hdtb = None
     for candidate_spec in iterator:
         selected_features = candidate_spec["selected_features"]
         x_valid = _calibration_matrix(valid_rows, selected_features)
@@ -702,7 +704,18 @@ def calibrate_missing_temporal_oof(
         if best is None or candidate[:5] > best[:5]:
             best = candidate
 
-    _, _, _, _, _, selected_spec, oof_threshold, oof_positive_rate, oof_summary, fold_summaries = best
+        uses_hdtb = "hdtb_missing_evidence" in selected_features
+        if not uses_hdtb and (best_without_hdtb is None or candidate[:5] > best_without_hdtb[:5]):
+            best_without_hdtb = candidate
+
+    selected = best
+    if (
+        best_without_hdtb is not None
+        and "hdtb_missing_evidence" in best[5]["selected_features"]
+        and best[8]["f05"] < best_without_hdtb[8]["f05"] + float(hdtb_min_valid_gain)
+    ):
+        selected = best_without_hdtb
+    _, _, _, _, _, selected_spec, oof_threshold, oof_positive_rate, oof_summary, fold_summaries = selected
     selected_features = selected_spec["selected_features"]
     x_valid = _calibration_matrix(valid_rows, selected_features)
     x_test = _calibration_matrix(test_rows, selected_features)
@@ -727,6 +740,8 @@ def calibrate_missing_temporal_oof(
         "oof_positive_rate": oof_positive_rate,
         "threshold_source": "full_valid_score_quantile_matched_to_oof_positive_rate",
         "oof_fold_summaries": fold_summaries,
+        "hdtb_min_valid_gain": float(hdtb_min_valid_gain),
+        "hdtb_selected": "hdtb_missing_evidence" in selected_features,
     }
     if selected_spec["family"] == "logistic":
         logistic = final_model.named_steps["logisticregression"]
@@ -896,6 +911,8 @@ def conceptual_fair_feature_sets(feature_names):
         selected = tuple(feature for feature in features if feature in available)
         if selected:
             result[name] = selected
+            if "hdtb_conceptual_evidence" in available:
+                result[f"{name}_hdtb"] = (*selected, "hdtb_conceptual_evidence")
     return result
 
 
@@ -946,7 +963,7 @@ def _temporal_holdout_indices(rows, holdout_fraction=0.5):
     return train_index, holdout_index
 
 
-def calibrate_conceptual_fair_select(valid_rows, test_rows, feature_names, show_progress=False):
+def calibrate_conceptual_fair_select(valid_rows, test_rows, feature_names, show_progress=False, hdtb_min_valid_gain=0.002):
     y_valid = labels(valid_rows)
     y_test = labels(test_rows)
     feature_sets = conceptual_fair_feature_sets(feature_names)
@@ -1093,6 +1110,7 @@ def calibrate_conceptual_fair_select(valid_rows, test_rows, feature_names, show_
         disable=not show_progress,
     )
     best = None
+    best_without_hdtb = None
     for candidate_spec in iterator:
         selected_features = candidate_spec["selected_features"]
         if candidate_spec["kind"] == "linear":
@@ -1111,7 +1129,18 @@ def calibrate_conceptual_fair_select(valid_rows, test_rows, feature_names, show_
         if best is None or candidate[0] > best[0]:
             best = candidate
 
-    _, selected_spec, holdout_summary = best
+        uses_hdtb = "hdtb_conceptual_evidence" in selected_features
+        if not uses_hdtb and (best_without_hdtb is None or candidate[0] > best_without_hdtb[0]):
+            best_without_hdtb = candidate
+
+    selected = best
+    if (
+        best_without_hdtb is not None
+        and "hdtb_conceptual_evidence" in best[1]["selected_features"]
+        and best[2]["f05"] < best_without_hdtb[2]["f05"] + float(hdtb_min_valid_gain)
+    ):
+        selected = best_without_hdtb
+    _, selected_spec, holdout_summary = selected
     selected_features = selected_spec["selected_features"]
     progress_log(f"conceptual fair select: selected {selected_spec['name']}", show_progress)
 
@@ -1136,6 +1165,8 @@ def calibrate_conceptual_fair_select(valid_rows, test_rows, feature_names, show_
         "selection_metric": "temporal_holdout_valid_f05_then_precision_then_auc",
         "holdout_valid_summary": holdout_summary,
         "candidate_count": len(candidates),
+        "hdtb_min_valid_gain": float(hdtb_min_valid_gain),
+        "hdtb_selected": "hdtb_conceptual_evidence" in selected_spec["selected_features"],
     }
     if selected_spec["kind"] == "linear":
         weights_payload["linear_weights"] = {
@@ -1514,6 +1545,12 @@ def main():
     parser.add_argument("--time-decay-lambda", type=float, default=0.01)
     parser.add_argument("--enable-hdtb-evidence", action="store_true", help="Enable a pre-built frozen HDTB artifact.")
     parser.add_argument("--hdtb-evidence-path", help="Path created by build_hdtb_evidence.py; it is never rebuilt during evaluation.")
+    parser.add_argument(
+        "--hdtb-min-valid-gain",
+        type=float,
+        default=0.002,
+        help="Minimum chronological-valid F_beta gain required before an HDTB candidate may replace a non-HDTB CA-RGS candidate.",
+    )
     parser.add_argument("--max-conflict-evidence-per-rule", type=int, default=25)
     parser.add_argument("--max-atomic-conflict-evidence-per-rule", type=int, default=25)
     parser.add_argument("--conflict-rules-path")
@@ -1671,6 +1708,7 @@ def main():
         "hdtb_evidence_path": args.hdtb_evidence_path,
         "hdtb_artifact_sha256": hdtb_artifact_hash,
         "hdtb_metadata": None if hdtb_model is None else hdtb_model.metadata,
+        "hdtb_min_valid_gain": args.hdtb_min_valid_gain,
         "baseline": {},
         "rule_graph_scoring": {},
         "ca_rgs": {},
@@ -1743,10 +1781,18 @@ def main():
             }
         conceptual_fusion_model = args.conceptual_fusion_model
         if conceptual_fusion_model == "auto":
-            conceptual_fusion_model = "boosted_type" if args.fusion_model == "logistic" else "grid"
+            conceptual_fusion_model = (
+                "fair_select"
+                if args.enable_hdtb_evidence
+                else ("boosted_type" if args.fusion_model == "logistic" else "grid")
+            )
         missing_fusion_model = args.missing_fusion_model
         if missing_fusion_model == "auto":
-            missing_fusion_model = "logistic" if args.fusion_model == "logistic" else "grid"
+            missing_fusion_model = (
+                "temporal_oof"
+                if args.enable_hdtb_evidence
+                else ("logistic" if args.fusion_model == "logistic" else "grid")
+            )
 
         if kind == "conceptual" and conceptual_fusion_model == "boosted_type":
             progress_log(f"{kind}: calibrating boosted type CA-RGS fusion", args.show_progress)
@@ -1755,6 +1801,7 @@ def main():
                 test_rows[kind],
                 ca_features,
                 show_progress=args.show_progress,
+                hdtb_min_valid_gain=args.hdtb_min_valid_gain,
             )
             ca_test = ca_result["test_summary"]
         elif kind == "conceptual" and conceptual_fusion_model == "fair_select":
@@ -1779,6 +1826,7 @@ def main():
                 folds=args.missing_oof_folds,
                 min_recall=min_valid_recall,
                 show_progress=args.show_progress,
+                hdtb_min_valid_gain=args.hdtb_min_valid_gain,
             )
             ca_test = ca_result["test_summary"]
         elif (
