@@ -34,6 +34,7 @@ from result_registry import (
     write_result_registry,
 )
 from rule_graph_features import EvidenceConfig, RuleGraphEvidenceExtractor
+from hdtb_evidence import HDTBEvidenceExtractor, HDTBEvidenceModel, sha256_file
 from scripts.evaluate_anot import DATASET_PARAMS, parse_bool, sigmoid
 from scripts.evaluate_anot_valid_protocol import f05, f1, group_by_time, load_split_anomalies, read_facts
 
@@ -47,6 +48,7 @@ CA_RGS_FEATURES = (
     "atomic_rule_conflict_feature",
     "contrastive_conflict_feature",
     "support_feature",
+    "hdtb_temporal_evidence",
 )
 
 MISSING_SUPPORT_FEATURES = (
@@ -66,6 +68,7 @@ MISSING_SUPPORT_FEATURES = (
     "missing_contrastive_support_feature",
     "missing_contrastive_context_coverage",
     "missing_contrastive_hard_negative_margin",
+    "hdtb_missing_evidence",
 )
 
 CONCEPTUAL_ERROR_FEATURES = (
@@ -90,6 +93,7 @@ CONCEPTUAL_ERROR_FEATURES = (
     "conceptual_relation_role_support_feature",
     "conceptual_low_neighbor_overlap_feature",
     "support_feature",
+    "hdtb_conceptual_evidence",
 )
 
 BASE_RGS_FEATURES = (
@@ -212,6 +216,7 @@ def feature_sign(feature_name, kind):
             "missing_contrastive_support_feature",
             "missing_contrastive_context_coverage",
             "missing_contrastive_hard_negative_margin",
+            "hdtb_missing_evidence",
         }:
             return 1.0
         if feature_name in {"missing_precursor_feature", "temporal_gap_feature"}:
@@ -1185,7 +1190,7 @@ def evidence_config(params, args, kind):
     )
 
 
-def make_row(detector, extractor, edge, label, kind, params, args, split):
+def make_row(detector, extractor, hdtb, edge, label, kind, params, args, split):
     if kind == "conceptual":
         raw = detector.score_edge(edge, hop=params["hop"], max_span=params["span"], and_or=params["and_or"])
         anot_score = float(sigmoid(raw))
@@ -1216,10 +1221,14 @@ def make_row(detector, extractor, edge, label, kind, params, args, split):
         "anot_score": float(anot_score),
     }
     row.update(features)
+    if hdtb is not None:
+        row.update(hdtb.extract(edge, kind))
+    else:
+        row.update({"hdtb_conceptual_evidence": 0.0, "hdtb_temporal_evidence": 0.0, "hdtb_missing_evidence": 0.0, "hdtb_coverage": 0.0})
     return row
 
 
-def make_time_row(detector, extractor, edge, label, params, args, split):
+def make_time_row(detector, extractor, hdtb, edge, label, params, args, split):
     raw, rules = detector.score_edge_temporal(
         edge,
         hop=params["hop"],
@@ -1242,10 +1251,14 @@ def make_time_row(detector, extractor, edge, label, params, args, split):
         "anot_score": float(sigmoid(raw)),
     }
     row.update(features)
+    if hdtb is not None:
+        row.update(hdtb.extract(edge, "time"))
+    else:
+        row.update({"hdtb_conceptual_evidence": 0.0, "hdtb_temporal_evidence": 0.0, "hdtb_missing_evidence": 0.0, "hdtb_coverage": 0.0})
     return row, rules
 
 
-def collect_rows(detector, dataset_dir, split, params, args, update_with_positives):
+def collect_rows(detector, dataset_dir, split, params, args, update_with_positives, hdtb_model=None):
     positives_by_time = group_by_time(read_facts(dataset_dir / f"{split}.txt"))
     split_c, split_t, split_m = load_split_anomalies(dataset_dir, split)
     conflict_extractor = ConflictEvidenceExtractor(
@@ -1293,6 +1306,7 @@ def collect_rows(detector, dataset_dir, split, params, args, update_with_positiv
         conceptual_error_extractor=conceptual_error_extractor,
         missing_contrastive_support_extractor=missing_contrastive_support_extractor,
     )
+    hdtb = HDTBEvidenceExtractor(hdtb_model) if hdtb_model is not None else None
 
     rows = {"conceptual": [], "time": [], "missing": []}
     iterator = sorted(split_c.keys())
@@ -1312,8 +1326,8 @@ def collect_rows(detector, dataset_dir, split, params, args, update_with_positiv
             if reached_sample_limit(rows, args):
                 break
             edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
-            rows["conceptual"].append(make_row(detector, extractor, edge, 0, "conceptual", params, args, split))
-            time_row, rules = make_time_row(detector, extractor, edge, 0, params, args, split)
+            rows["conceptual"].append(make_row(detector, extractor, hdtb, edge, 0, "conceptual", params, args, split))
+            time_row, rules = make_time_row(detector, extractor, hdtb, edge, 0, params, args, split)
             rows["time"].append(time_row)
             projected_rules.append((edge, rules))
 
@@ -1321,26 +1335,26 @@ def collect_rows(detector, dataset_dir, split, params, args, update_with_positiv
             if reached_kind_limit(rows, "missing", args):
                 break
             edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
-            rows["missing"].append(make_row(detector, extractor, edge, 1, "missing", params, args, split))
+            rows["missing"].append(make_row(detector, extractor, hdtb, edge, 1, "missing", params, args, split))
 
         for fact in split_c.get(t, []):
             if reached_kind_limit(rows, "conceptual", args):
                 break
             edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
-            rows["conceptual"].append(make_row(detector, extractor, edge, 1, "conceptual", params, args, split))
+            rows["conceptual"].append(make_row(detector, extractor, hdtb, edge, 1, "conceptual", params, args, split))
 
         for fact in split_t.get(t, []):
             if reached_kind_limit(rows, "time", args):
                 break
             edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
-            time_row, _ = make_time_row(detector, extractor, edge, 1, params, args, split)
+            time_row, _ = make_time_row(detector, extractor, hdtb, edge, 1, params, args, split)
             rows["time"].append(time_row)
 
         for fact in split_m[0].get(t, []):
             if reached_kind_limit(rows, "missing", args):
                 break
             edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
-            rows["missing"].append(make_row(detector, extractor, edge, 0, "missing", params, args, split))
+            rows["missing"].append(make_row(detector, extractor, hdtb, edge, 0, "missing", params, args, split))
 
         if update_with_positives:
             for edge, rules in projected_rules:
@@ -1432,6 +1446,8 @@ def active_ca_features(args, kind):
             ]
         if args.ablation == "no_conceptual_error":
             features = [feature for feature in features if not feature.startswith("conceptual_")]
+        if not args.enable_hdtb_evidence:
+            features = [feature for feature in features if not feature.startswith("hdtb_")]
         return tuple(features)
 
     if kind == "missing":
@@ -1453,6 +1469,8 @@ def active_ca_features(args, kind):
             features = [feature for feature in features if not feature.startswith("missing_contrastive")]
         if args.ablation == "no_missing_contrastive_support":
             features = [feature for feature in features if not feature.startswith("missing_contrastive")]
+        if not args.enable_hdtb_evidence:
+            features = [feature for feature in features if not feature.startswith("hdtb_")]
         return tuple(features)
 
     features = list(CA_RGS_FEATURES)
@@ -1478,6 +1496,8 @@ def active_ca_features(args, kind):
             "pair_relation_conflict_feature",
             "subject_state_conflict_feature",
         ]
+    if not args.enable_hdtb_evidence:
+        features = [feature for feature in features if not feature.startswith("hdtb_")]
     return tuple(features)
 
 
@@ -1492,6 +1512,8 @@ def main():
     parser.add_argument("--pair-conflict-window", type=int, default=90)
     parser.add_argument("--state-conflict-window", type=int)
     parser.add_argument("--time-decay-lambda", type=float, default=0.01)
+    parser.add_argument("--enable-hdtb-evidence", action="store_true", help="Enable a pre-built frozen HDTB artifact.")
+    parser.add_argument("--hdtb-evidence-path", help="Path created by build_hdtb_evidence.py; it is never rebuilt during evaluation.")
     parser.add_argument("--max-conflict-evidence-per-rule", type=int, default=25)
     parser.add_argument("--max-atomic-conflict-evidence-per-rule", type=int, default=25)
     parser.add_argument("--conflict-rules-path")
@@ -1561,6 +1583,8 @@ def main():
     parser.add_argument("--aux-score-m", type=parse_bool)
     parser.add_argument("--distribution-aware", type=parse_bool)
     args = parser.parse_args()
+    if args.enable_hdtb_evidence and not args.hdtb_evidence_path:
+        parser.error("--enable-hdtb-evidence requires --hdtb-evidence-path")
     protocol_flags = {}
     protocol_flags.update(guard_test_evaluation(vars(args)))
 
@@ -1583,16 +1607,25 @@ def main():
     progress_log(f"loading temporal model from {dataset_dir / 'temporal_model.pickle'}", args.show_progress)
     temporal_model = pickle.load(open(dataset_dir / "temporal_model.pickle", "rb"))
     detector = AnomalyDetector(temporal_model)
+    hdtb_model = None
+    hdtb_artifact_hash = None
+    if args.enable_hdtb_evidence:
+        hdtb_path = Path(args.hdtb_evidence_path)
+        if not hdtb_path.is_absolute():
+            hdtb_path = ROOT / hdtb_path
+        progress_log(f"loading frozen HDTB evidence artifact from {hdtb_path}", args.show_progress)
+        hdtb_model = HDTBEvidenceModel.load(hdtb_path)
+        hdtb_artifact_hash = sha256_file(hdtb_path)
 
     progress_log("collecting valid rows", args.show_progress)
-    valid_rows = collect_rows(detector, dataset_dir, "valid", params, args, update_with_positives=not args.no_valid_update)
+    valid_rows = collect_rows(detector, dataset_dir, "valid", params, args, update_with_positives=not args.no_valid_update, hdtb_model=hdtb_model)
     progress_log(
         "valid rows collected: "
         + ", ".join(f"{kind}={len(rows)}" for kind, rows in valid_rows.items()),
         args.show_progress,
     )
     progress_log("collecting test rows", args.show_progress)
-    test_rows = collect_rows(detector, dataset_dir, "test", params, args, update_with_positives=args.test_update)
+    test_rows = collect_rows(detector, dataset_dir, "test", params, args, update_with_positives=args.test_update, hdtb_model=hdtb_model)
     progress_log(
         "test rows collected: "
         + ", ".join(f"{kind}={len(rows)}" for kind, rows in test_rows.items()),
@@ -1635,6 +1668,9 @@ def main():
         "enable_conceptual_error": bool(args.conceptual_error_rules_path and not args.no_conceptual_error_rules),
         "enable_missing_contrastive_support": bool(args.missing_contrastive_support_rules_path and not args.no_missing_contrastive_support),
         "include_manual_conflict_rules": not args.no_manual_conflict_rules,
+        "hdtb_evidence_path": args.hdtb_evidence_path,
+        "hdtb_artifact_sha256": hdtb_artifact_hash,
+        "hdtb_metadata": None if hdtb_model is None else hdtb_model.metadata,
         "baseline": {},
         "rule_graph_scoring": {},
         "ca_rgs": {},
@@ -1852,6 +1888,7 @@ def main():
             "missing_support_rules": args.missing_support_rules_path,
             "missing_contrastive_support_rules": args.missing_contrastive_support_rules_path,
             "cargo_rules": args.cargo_rules_path,
+            "hdtb_evidence": args.hdtb_evidence_path,
         },
         metrics=summary,
         protocol_flags=protocol_flags,

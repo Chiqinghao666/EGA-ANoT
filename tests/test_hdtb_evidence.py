@@ -1,0 +1,94 @@
+import pickle
+from types import SimpleNamespace
+
+from hdtb_evidence import HDTBConfig, HDTBEvidenceBuilder, HDTBEvidenceExtractor, HDTBEvidenceModel
+
+
+class TinyGraph:
+    relation_list = (0, 1, 2, 3, 4, 5)
+
+    def __init__(self, facts):
+        self.fact_list = facts
+
+
+def _graph_with_all_families():
+    # Before target (1, 5, 2, 10), pair binding and two wings share mediator 3.
+    return TinyGraph(
+        [
+            (1, 0, 2, 1),
+            (1, 1, 3, 2),
+            (2, 2, 3, 3),
+            (1, 5, 2, 10),
+            (1, 0, 2, 11),
+            (1, 1, 3, 12),
+            (2, 2, 3, 13),
+            (1, 5, 2, 20),
+        ]
+    )
+
+
+def test_builder_learns_all_five_relation_only_families():
+    model = HDTBEvidenceBuilder(
+        _graph_with_all_families(),
+        HDTBConfig(window=30, min_support=1, min_confidence=0.0),
+    ).build()
+    families = {pattern[0] for pattern in model.pattern_support}
+    assert set(("strict", "weak", "single_x", "single_y", "bind")).issubset(families)
+    assert all(isinstance(value, int) for pattern in model.pattern_support for value in pattern[1:])
+
+
+def test_same_timestamp_history_is_excluded_by_strict_causal_policy():
+    graph = TinyGraph(
+        [
+            (1, 0, 2, 5),
+            (1, 1, 3, 5),
+            (2, 2, 3, 5),
+            (1, 5, 2, 5),
+        ]
+    )
+    model = HDTBEvidenceBuilder(graph, HDTBConfig(window=30, min_support=1, min_confidence=0.0)).build()
+    assert not model.pattern_support
+
+
+def test_query_does_not_observe_future_or_outside_window_history():
+    graph = TinyGraph([(1, 0, 2, 1), (1, 1, 3, 2), (2, 2, 3, 3), (1, 5, 2, 10)])
+    model = HDTBEvidenceBuilder(graph, HDTBConfig(window=5, min_support=1, min_confidence=0.0)).build()
+    features = HDTBEvidenceExtractor(model).extract((1, 5, 2, 10))
+    assert features["hdtb_coverage"] == 0.0
+
+
+def test_artifact_round_trip_preserves_frozen_features(tmp_path):
+    model = HDTBEvidenceBuilder(
+        _graph_with_all_families(), HDTBConfig(window=30, min_support=1, min_confidence=0.0)
+    ).build()
+    path = tmp_path / "evidence.pkl"
+    model.save(path)
+    reloaded = HDTBEvidenceModel.load(path)
+    edge = (1, 5, 2, 20)
+    assert HDTBEvidenceExtractor(model).extract(edge) == HDTBEvidenceExtractor(reloaded).extract(edge)
+
+
+def test_feature_is_not_active_without_explicit_artifact_flag():
+    from scripts.evaluate_ca_rgs import active_ca_features
+
+    args = SimpleNamespace(
+        no_conceptual_error_rules=False,
+        conceptual_error_rules_path="rules.json",
+        no_missing_support=False,
+        missing_support_rules_path="rules.json",
+        no_missing_contrastive_support=False,
+        missing_contrastive_support_rules_path="rules.json",
+        atomic_conflict_rules_path="rules.json",
+        contrastive_conflict_rules_path="rules.json",
+        ablation="none",
+        enable_hdtb_evidence=False,
+    )
+    assert all(not name.startswith("hdtb_") for name in active_ca_features(args, "time"))
+    args.enable_hdtb_evidence = True
+    assert "hdtb_temporal_evidence" in active_ca_features(args, "time")
+
+
+def test_missing_hdtb_support_has_positive_anomaly_direction():
+    from scripts.evaluate_ca_rgs import feature_sign
+
+    assert feature_sign("hdtb_missing_evidence", "missing") == 1.0

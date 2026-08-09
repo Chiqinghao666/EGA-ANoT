@@ -1,5 +1,23 @@
 # 开发记录
 
+## Frozen HDTB Evidence for CA-RGS
+
+本目录的 HDTB 只作为 CA-RGS 的附加证据，绝不单独替代 AnoT/CA-RGS 打分。`scripts/build_hdtb_evidence.py` 从 `graph.pickle` 的训练事实单次构建并冻结 artifact；每个目标事实仅使用严格早于其时间戳的训练历史，同一时间戳、valid、test 事实均不可见。
+
+五类关系级局部模式为 `strict`、`weak`、`single_x`、`single_y`、`bind`。模式不包含实体 ID 或具体时间，且单个事实对同一模式最多计一次。构建过程只保留聚合统计，不保留 grounding/hit 列表，并通过 `--max-patterns` 限制常驻模式数。
+
+评估必须显式启用已冻结的 artifact：
+
+```bash
+python scripts/evaluate_ca_rgs.py \
+  --dataset ICEWS14s \
+  --enable-hdtb-evidence \
+  --hdtb-evidence-path hdtb_evidence_artifacts/ICEWS14s_hdtb_evidence.pkl \
+  ...
+```
+
+若不传 `--enable-hdtb-evidence`，原 CA-RGS 特征集合和结果路径保持不变。artifact 的训练文件、训练图和 artifact SHA256 都写入 metadata/result registry；HDTB 权重仍由既有 CA-RGS valid 搜索确定，test 不参与规则构建或权重选择。
+
 ## MDL-guided Conflict Rule Mining
 
 第一阶段只挖 relation-level pair conflict rules。训练图上的 MDL suppression 只负责生成候选规则；候选规则必须再经过 valid 集异常富集筛选，test 集只用于最终一次评估。
