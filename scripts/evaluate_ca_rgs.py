@@ -77,32 +77,6 @@ def _collect_static_time(t):
     return partial
 
 
-def _score_time_task(task):
-    """Score one fact in a same-timestamp batch without mutating detector state."""
-    detector, extractor, hdtb, _, _, _, _, params, args, split = _STATIC_COLLECT_CONTEXT
-    role, fact, target_time = task
-    edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(target_time))
-    partial = {"conceptual": [], "time": [], "missing": []}
-    projected_rules = None
-    if role == "normal":
-        partial["conceptual"].append(make_row(detector, extractor, hdtb, edge, 0, "conceptual", params, args, split))
-        time_row, rules = make_time_row(detector, extractor, hdtb, edge, 0, params, args, split)
-        partial["time"].append(time_row)
-        projected_rules = (edge, rules)
-    elif role == "missing_positive":
-        partial["missing"].append(make_row(detector, extractor, hdtb, edge, 1, "missing", params, args, split))
-    elif role == "conceptual_anomaly":
-        partial["conceptual"].append(make_row(detector, extractor, hdtb, edge, 1, "conceptual", params, args, split))
-    elif role == "time_anomaly":
-        time_row, _ = make_time_row(detector, extractor, hdtb, edge, 1, params, args, split)
-        partial["time"].append(time_row)
-    elif role == "missing_negative":
-        partial["missing"].append(make_row(detector, extractor, hdtb, edge, 0, "missing", params, args, split))
-    else:
-        raise ValueError(f"unknown batch task role: {role}")
-    return partial, projected_rules
-
-
 def _init_weight_search(context):
     global _WEIGHT_SEARCH_CONTEXT
     _WEIGHT_SEARCH_CONTEXT = context
@@ -1499,32 +1473,6 @@ def collect_rows(detector, dataset_dir, split, params, args, update_with_positiv
         if not positives:
             continue
         missing_positive = split_m[1].get(t, [])
-        if args.parallel_valid_batches and update_with_positives and not args.limit_samples_per_kind:
-            if "fork" not in mp.get_all_start_methods():
-                raise RuntimeError("parallel valid batches require a fork-capable POSIX runtime")
-            tasks = (
-                [("normal", fact, t) for fact in positives]
-                + [("missing_positive", fact, t) for fact in missing_positive]
-                + [("conceptual_anomaly", fact, t) for fact in split_c.get(t, [])]
-                + [("time_anomaly", fact, t) for fact in split_t.get(t, [])]
-                + [("missing_negative", fact, t) for fact in split_m[0].get(t, [])]
-            )
-            context = (detector, extractor, hdtb, positives_by_time, split_c, split_t, split_m, params, args, split)
-            with mp.get_context("fork").Pool(
-                processes=min(args.num_workers, len(tasks)),
-                initializer=_init_static_collect,
-                initargs=(context,),
-            ) as pool:
-                results = list(pool.imap(_score_time_task, tasks, chunksize=1))
-            projected_rules = []
-            for partial, projected in results:
-                for kind in rows:
-                    rows[kind].extend(partial[kind])
-                if projected is not None:
-                    projected_rules.append(projected)
-            for edge, rules in projected_rules:
-                detector.update(edge, rules, params["update_sample_size"], params["update_span"])
-            continue
         projected_rules = []
 
         for fact in positives:
@@ -1712,11 +1660,6 @@ def main():
     parser.add_argument("--data-root", default="data")
     parser.add_argument("--output-dir", default="ca_rgs_outputs")
     parser.add_argument("--num-workers", type=int, default=1, help="Parallel workers for frozen test scoring and exhaustive weight search.")
-    parser.add_argument(
-        "--parallel-valid-batches",
-        action="store_true",
-        help="Fork same-timestamp valid scoring batches while preserving sequential timestamp updates.",
-    )
     parser.add_argument("--max-rule", type=int, default=10000)
     parser.add_argument("--max-evidence-rules", type=int, default=50)
     parser.add_argument("--max-common-entities", type=int, default=50)
