@@ -117,3 +117,25 @@ def test_hdtb_guard_requires_valid_pareto_improvement():
     assert hdtb_candidate_passes_guard({"f05": 0.703, "precision": 0.80, "auc": 0.90}, baseline, 0.002)
     assert not hdtb_candidate_passes_guard({"f05": 0.703, "precision": 0.79, "auc": 0.91}, baseline, 0.002)
     assert not hdtb_candidate_passes_guard({"f05": 0.701, "precision": 0.81, "auc": 0.91}, baseline, 0.002)
+
+
+def test_parallel_weight_search_matches_serial_search():
+    from scripts.evaluate_ca_rgs import search_weights
+
+    rows = [
+        {"label": 0, "anot_score": 0.10, "support_feature": 0.90},
+        {"label": 0, "anot_score": 0.20, "support_feature": 0.80},
+        {"label": 1, "anot_score": 0.80, "support_feature": 0.20},
+        {"label": 1, "anot_score": 0.90, "support_feature": 0.10},
+    ]
+    kwargs = dict(
+        feature_names=("support_feature",),
+        kind="time",
+        alpha_values=(0.5, 1.0),
+        feature_values=(0.0, 0.5, 1.0),
+        mode="exhaustive",
+    )
+    serial = search_weights(rows, num_workers=1, **kwargs)
+    parallel = search_weights(rows, num_workers=2, **kwargs)
+    assert serial["weights"] == parallel["weights"]
+    assert serial["threshold"] == parallel["threshold"]

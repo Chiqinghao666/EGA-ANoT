@@ -1,6 +1,7 @@
 import argparse
 import csv
 import json
+import multiprocessing as mp
 import pickle
 import sys
 from itertools import product
@@ -37,6 +38,68 @@ from rule_graph_features import EvidenceConfig, RuleGraphEvidenceExtractor
 from hdtb_evidence import HDTBEvidenceExtractor, HDTBEvidenceModel, sha256_file
 from scripts.evaluate_anot import DATASET_PARAMS, parse_bool, sigmoid
 from scripts.evaluate_anot_valid_protocol import f05, f1, group_by_time, load_split_anomalies, read_facts
+
+
+_STATIC_COLLECT_CONTEXT = None
+_WEIGHT_SEARCH_CONTEXT = None
+
+
+def _init_static_collect(context):
+    global _STATIC_COLLECT_CONTEXT
+    _STATIC_COLLECT_CONTEXT = context
+
+
+def _collect_static_time(t):
+    """Score one test timestamp from a frozen detector snapshot."""
+    detector, extractor, hdtb, positives_by_time, split_c, split_t, split_m, params, args, split = _STATIC_COLLECT_CONTEXT
+    partial = {"conceptual": [], "time": [], "missing": []}
+    positives = positives_by_time.get(t, [])
+    if not positives:
+        return partial
+    for fact in positives:
+        edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
+        partial["conceptual"].append(make_row(detector, extractor, hdtb, edge, 0, "conceptual", params, args, split))
+        time_row, _ = make_time_row(detector, extractor, hdtb, edge, 0, params, args, split)
+        partial["time"].append(time_row)
+    for fact in split_m[1].get(t, []):
+        edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
+        partial["missing"].append(make_row(detector, extractor, hdtb, edge, 1, "missing", params, args, split))
+    for fact in split_c.get(t, []):
+        edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
+        partial["conceptual"].append(make_row(detector, extractor, hdtb, edge, 1, "conceptual", params, args, split))
+    for fact in split_t.get(t, []):
+        edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
+        time_row, _ = make_time_row(detector, extractor, hdtb, edge, 1, params, args, split)
+        partial["time"].append(time_row)
+    for fact in split_m[0].get(t, []):
+        edge = (int(fact[0]), int(fact[1]), int(fact[2]), int(t))
+        partial["missing"].append(make_row(detector, extractor, hdtb, edge, 0, "missing", params, args, split))
+    return partial
+
+
+def _init_weight_search(context):
+    global _WEIGHT_SEARCH_CONTEXT
+    _WEIGHT_SEARCH_CONTEXT = context
+
+
+def _search_weight_chunk(payload):
+    start_index, combos = payload
+    y, anot_scores, feature_matrix, feature_names, min_recall = _WEIGHT_SEARCH_CONTEXT
+    best = None
+    best_index = None
+    for offset, combo in enumerate(combos):
+        weights = {"alpha": combo[0]}
+        weights.update(dict(zip(feature_names, combo[1:])))
+        pred = weights["alpha"] * anot_scores + feature_matrix.dot(np.asarray(combo[1:], dtype=float))
+        candidate = _score_weight_candidate(pred, y, weights, feature_names, min_recall=min_recall)
+        if best is None or candidate > best:
+            best = candidate
+            best_index = start_index + offset
+    return best, best_index
+
+
+def _candidate_rank(candidate, index):
+    return (*candidate[:5], -int(index))
 
 
 CA_RGS_FEATURES = (
@@ -288,9 +351,35 @@ def exhaustive_search_weights(
     show_progress=False,
     desc=None,
     min_recall=0.0,
+    num_workers=1,
 ):
-    best = None
     total = len(alpha_values) * (len(feature_values) ** len(feature_names))
+    if num_workers > 1:
+        combos = list(product(alpha_values, *([feature_values] * len(feature_names))))
+        chunk_size = max(1, (len(combos) + num_workers - 1) // num_workers)
+        chunks = [
+            (start, combos[start : start + chunk_size])
+            for start in range(0, len(combos), chunk_size)
+        ]
+        context = (y, anot_scores, feature_matrix, feature_names, min_recall)
+        with mp.get_context("fork").Pool(
+            processes=min(int(num_workers), len(chunks)),
+            initializer=_init_weight_search,
+            initargs=(context,),
+        ) as pool:
+            results = list(
+                tqdm(
+                    pool.imap_unordered(_search_weight_chunk, chunks),
+                    total=len(chunks),
+                    desc=desc,
+                    unit="chunk",
+                    mininterval=1.0,
+                    disable=not show_progress,
+                )
+            )
+        return max(results, key=lambda item: _candidate_rank(item[0], item[1]))[0]
+
+    best = None
     iterator = tqdm(
         product(alpha_values, *([feature_values] * len(feature_names))),
         total=total,
@@ -378,6 +467,7 @@ def search_weights(
     max_exhaustive_combos=250000,
     coordinate_passes=3,
     min_recall=0.0,
+    num_workers=1,
 ):
     y = np.array([row["label"] for row in rows], dtype=int)
     anot_scores = np.array([row["anot_score"] for row in rows], dtype=float)
@@ -414,6 +504,7 @@ def search_weights(
             show_progress=show_progress,
             desc=desc or f"{kind}-weight-search",
             min_recall=min_recall,
+            num_workers=num_workers,
         )
     else:
         best = coordinate_search_weights(
@@ -1352,6 +1443,28 @@ def collect_rows(detector, dataset_dir, split, params, args, update_with_positiv
     iterator = sorted(split_c.keys())
     if args.limit_times:
         iterator = iterator[: args.limit_times]
+    if args.num_workers > 1 and not update_with_positives and not args.limit_samples_per_kind:
+        if "fork" not in mp.get_all_start_methods():
+            raise RuntimeError("parallel static scoring requires a fork-capable POSIX runtime")
+        progress_log(f"{split}: parallel frozen scoring with {args.num_workers} workers", args.show_progress)
+        context = (detector, extractor, hdtb, positives_by_time, split_c, split_t, split_m, params, args, split)
+        with mp.get_context("fork").Pool(
+            processes=args.num_workers,
+            initializer=_init_static_collect,
+            initargs=(context,),
+        ) as pool:
+            parts = pool.imap(_collect_static_time, iterator)
+            for partial in tqdm(
+                parts,
+                total=len(iterator),
+                desc=f"{split}-parallel",
+                unit="time",
+                mininterval=1.0,
+                disable=not args.show_progress,
+            ):
+                for kind in rows:
+                    rows[kind].extend(partial[kind])
+        return rows
     if args.show_progress:
         iterator = tqdm(iterator, desc=f"{split}")
 
@@ -1546,6 +1659,7 @@ def main():
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--data-root", default="data")
     parser.add_argument("--output-dir", default="ca_rgs_outputs")
+    parser.add_argument("--num-workers", type=int, default=1, help="Parallel workers for frozen test scoring and exhaustive weight search.")
     parser.add_argument("--max-rule", type=int, default=10000)
     parser.add_argument("--max-evidence-rules", type=int, default=50)
     parser.add_argument("--max-common-entities", type=int, default=50)
@@ -1633,6 +1747,8 @@ def main():
     parser.add_argument("--aux-score-m", type=parse_bool)
     parser.add_argument("--distribution-aware", type=parse_bool)
     args = parser.parse_args()
+    if args.num_workers < 1:
+        parser.error("--num-workers must be at least 1")
     if args.enable_hdtb_evidence and not args.hdtb_evidence_path:
         parser.error("--enable-hdtb-evidence requires --hdtb-evidence-path")
     protocol_flags = {}
@@ -1783,6 +1899,7 @@ def main():
                 max_exhaustive_combos=args.max_exhaustive_weight_combos,
                 coordinate_passes=args.coordinate_search_passes,
                 min_recall=min_valid_recall,
+                num_workers=args.num_workers,
             )
             progress_log(f"{kind}: applying RGS weights to test", args.show_progress)
             base_test = fixed_summary(test_rows[kind], base_result["weights"], base_result["threshold"], BASE_RGS_FEATURES, kind)
@@ -1870,6 +1987,7 @@ def main():
                 max_exhaustive_combos=args.max_exhaustive_weight_combos,
                 coordinate_passes=args.coordinate_search_passes,
                 min_recall=min_valid_recall,
+                num_workers=args.num_workers,
             )
             progress_log(f"{kind}: applying CA-RGS weights to test", args.show_progress)
             ca_test = fixed_summary(test_rows[kind], ca_result["weights"], ca_result["threshold"], ca_features, kind)
