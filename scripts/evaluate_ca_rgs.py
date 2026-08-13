@@ -35,7 +35,7 @@ from result_registry import (
     write_result_registry,
 )
 from rule_graph_features import EvidenceConfig, RuleGraphEvidenceExtractor
-from hdtb_evidence import HDTBEvidenceExtractor, HDTBEvidenceModel, sha256_file
+from hdtb_evidence import HDTBEvidenceExtractor, HDTBEvidenceModel, _zero_features, sha256_file
 from scripts.evaluate_anot import DATASET_PARAMS, parse_bool, sigmoid
 from scripts.evaluate_anot_valid_protocol import f05, f1, group_by_time, load_split_anomalies, read_facts
 
@@ -112,6 +112,25 @@ CA_RGS_FEATURES = (
     "contrastive_conflict_feature",
     "support_feature",
     "hdtb_temporal_evidence",
+)
+
+HDTB_CONCEPTUAL_CALIBRATION_FEATURES = (
+    "hdtb_conceptual_max_evidence",
+    "hdtb_conceptual_family_coverage",
+    "hdtb_strict_conceptual_evidence",
+    "hdtb_weak_conceptual_evidence",
+    "hdtb_single_x_conceptual_evidence",
+    "hdtb_single_y_conceptual_evidence",
+)
+
+HDTB_TIME_RESIDUAL_FEATURES = (
+    "hdtb_temporal_evidence",
+    "hdtb_temporal_max_evidence",
+    "hdtb_temporal_family_coverage",
+    "hdtb_strict_temporal_evidence",
+    "hdtb_weak_temporal_evidence",
+    "hdtb_single_x_temporal_evidence",
+    "hdtb_single_y_temporal_evidence",
 )
 
 MISSING_SUPPORT_FEATURES = (
@@ -1004,6 +1023,21 @@ def conceptual_fair_feature_sets(feature_names):
             result[name] = selected
             if "hdtb_conceptual_evidence" in available:
                 result[f"{name}_hdtb"] = (*selected, "hdtb_conceptual_evidence")
+    hdtb_context = (
+        "hdtb_conceptual_evidence",
+        "hdtb_conceptual_max_evidence",
+        "hdtb_conceptual_family_coverage",
+        "hdtb_strict_conceptual_evidence",
+        "hdtb_weak_conceptual_evidence",
+        "hdtb_single_x_conceptual_evidence",
+        "hdtb_single_y_conceptual_evidence",
+    )
+    selected_hdtb_context = tuple(feature for feature in hdtb_context if feature in available)
+    if selected_hdtb_context:
+        result["hdtb_multiscale"] = selected_hdtb_context
+        for name in ("novelty", "role", "novelty_role"):
+            if name in result:
+                result[f"{name}_hdtb_multiscale"] = (*result[name], *selected_hdtb_context)
     return result
 
 
@@ -1023,6 +1057,73 @@ def hdtb_candidate_passes_guard(candidate_summary, baseline_summary, min_f05_gai
         and candidate_summary["precision"] >= baseline_summary["precision"]
         and candidate_summary["auc"] >= baseline_summary["auc"]
     )
+
+
+def calibrate_time_hdtb_residual(
+    valid_rows,
+    test_rows,
+    base_result,
+    base_feature_names,
+    hdtb_feature_names,
+    min_valid_gain=0.002,
+    show_progress=False,
+):
+    """Try compact HDTB residuals without expanding Time's exhaustive grid.
+
+    The established CA-RGS Time score remains the base.  Each HDTB summary is
+    tested independently on valid, so multi-scale HDTB does not turn an
+    8-feature search into an impractical full Cartesian product.
+    """
+    y_valid = labels(valid_rows)
+    y_test = labels(test_rows)
+    base_valid_scores = apply_fusion(valid_rows, base_result["weights"], base_feature_names, "time")
+    base_test_scores = apply_fusion(test_rows, base_result["weights"], base_feature_names, "time")
+    base_threshold, base_valid_summary = choose_threshold(base_valid_scores, y_valid)
+    base_test_summary = metric_summary(base_test_scores, y_test, base_threshold)
+    candidates = [("none", 0.0, base_valid_scores, base_test_scores, base_threshold, base_valid_summary)]
+    weights = (0.05, 0.1, 0.25, 0.5, 1.0)
+    iterator = tqdm(
+        [(feature, weight) for feature in hdtb_feature_names for weight in weights],
+        desc="time-hdtb-residual-select",
+        unit="candidate",
+        mininterval=1.0,
+        disable=not show_progress,
+    )
+    for feature, weight in iterator:
+        if not all(feature in row for row in valid_rows):
+            continue
+        valid_scores = base_valid_scores + float(weight) * np.asarray(
+            [float(row[feature]) for row in valid_rows], dtype=float
+        )
+        threshold, valid_summary = choose_threshold(valid_scores, y_valid)
+        if not hdtb_candidate_passes_guard(valid_summary, base_valid_summary, min_valid_gain):
+            continue
+        test_scores = base_test_scores + float(weight) * np.asarray(
+            [float(row[feature]) for row in test_rows], dtype=float
+        )
+        candidates.append((feature, float(weight), valid_scores, test_scores, threshold, valid_summary))
+
+    selected = max(candidates, key=lambda item: _candidate_score_tuple(item[5], abs(item[1])))
+    feature, weight, valid_scores, test_scores, threshold, valid_summary = selected
+    return {
+        "threshold": float(threshold),
+        "weights": {
+            "calibrator": "time_hdtb_residual",
+            "base_weights": dict(base_result["weights"]),
+            "base_feature_names": list(base_feature_names),
+            "selected_hdtb_feature": None if feature == "none" else feature,
+            "hdtb_weight": float(weight),
+            "hdtb_selected": feature != "none",
+            "hdtb_min_valid_gain": float(min_valid_gain),
+            "candidate_count": 1 + len(hdtb_feature_names) * len(weights),
+            "selection_metric": "valid_f_beta_gain_then_precision_then_auc",
+        },
+        "valid_summary": valid_summary,
+        "test_summary": metric_summary(test_scores, y_test, threshold),
+        "valid_scores": valid_scores,
+        "test_scores": test_scores,
+        "base_test_summary": base_test_summary,
+    }
 
 
 def _linear_conceptual_scores(rows, weights):
@@ -1355,7 +1456,7 @@ def make_row(detector, extractor, hdtb, edge, label, kind, params, args, split):
     if hdtb is not None:
         row.update(hdtb.extract(edge, kind))
     else:
-        row.update({"hdtb_conceptual_evidence": 0.0, "hdtb_temporal_evidence": 0.0, "hdtb_missing_evidence": 0.0, "hdtb_coverage": 0.0})
+        row.update(_zero_features())
     return row
 
 
@@ -1385,7 +1486,7 @@ def make_time_row(detector, extractor, hdtb, edge, label, params, args, split):
     if hdtb is not None:
         row.update(hdtb.extract(edge, "time"))
     else:
-        row.update({"hdtb_conceptual_evidence": 0.0, "hdtb_temporal_evidence": 0.0, "hdtb_missing_evidence": 0.0, "hdtb_coverage": 0.0})
+        row.update(_zero_features())
     return row, rules
 
 
@@ -1601,6 +1702,8 @@ def active_ca_features(args, kind):
             features = [feature for feature in features if not feature.startswith("conceptual_")]
         if not args.enable_hdtb_evidence:
             features = [feature for feature in features if not feature.startswith("hdtb_")]
+        elif "hdtb_conceptual_evidence" in features:
+            features.extend(HDTB_CONCEPTUAL_CALIBRATION_FEATURES)
         return tuple(features)
 
     if kind == "missing":
@@ -1975,9 +2078,14 @@ def main():
             ca_test = ca_result["test_summary"]
         else:
             progress_log(f"{kind}: searching CA-RGS weights ({len(ca_features)} features)", args.show_progress)
+            search_features = ca_features
+            if kind == "time" and args.enable_hdtb_evidence:
+                # Keep the established Time grid intact.  HDTB residuals are
+                # selected afterward from a compact valid-only candidate set.
+                search_features = tuple(feature for feature in ca_features if not feature.startswith("hdtb_"))
             ca_result = search_weights(
                 valid_rows[kind],
-                ca_features,
+                search_features,
                 kind,
                 alpha_values,
                 feature_values,
@@ -1989,10 +2097,23 @@ def main():
                 min_recall=min_valid_recall,
                 num_workers=args.num_workers,
             )
-            progress_log(f"{kind}: applying CA-RGS weights to test", args.show_progress)
-            ca_test = fixed_summary(test_rows[kind], ca_result["weights"], ca_result["threshold"], ca_features, kind)
-            ca_result["valid_scores"] = apply_fusion(valid_rows[kind], ca_result["weights"], ca_features, kind)
-            ca_result["test_scores"] = apply_fusion(test_rows[kind], ca_result["weights"], ca_features, kind)
+            if kind == "time" and args.enable_hdtb_evidence:
+                progress_log(f"{kind}: selecting compact HDTB residual evidence", args.show_progress)
+                ca_result = calibrate_time_hdtb_residual(
+                    valid_rows[kind],
+                    test_rows[kind],
+                    ca_result,
+                    search_features,
+                    HDTB_TIME_RESIDUAL_FEATURES,
+                    min_valid_gain=args.hdtb_min_valid_gain,
+                    show_progress=args.show_progress,
+                )
+                ca_test = ca_result["test_summary"]
+            else:
+                progress_log(f"{kind}: applying CA-RGS weights to test", args.show_progress)
+                ca_test = fixed_summary(test_rows[kind], ca_result["weights"], ca_result["threshold"], search_features, kind)
+                ca_result["valid_scores"] = apply_fusion(valid_rows[kind], ca_result["weights"], search_features, kind)
+                ca_result["test_scores"] = apply_fusion(test_rows[kind], ca_result["weights"], search_features, kind)
         if reused_summary is None and args.skip_rgs_search:
             summary["rule_graph_scoring"][kind] = {
                 "valid": base_result["valid_summary"],

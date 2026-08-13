@@ -68,6 +68,22 @@ def test_artifact_round_trip_preserves_frozen_features(tmp_path):
     assert HDTBEvidenceExtractor(model).extract(edge) == HDTBEvidenceExtractor(reloaded).extract(edge)
 
 
+def test_extractor_emits_multiscale_family_features():
+    model = HDTBEvidenceBuilder(
+        _graph_with_all_families(), HDTBConfig(window=30, min_support=1, min_confidence=0.0)
+    ).build()
+    features = HDTBEvidenceExtractor(model).extract((1, 5, 2, 20))
+    for name in (
+        "hdtb_conceptual_max_evidence",
+        "hdtb_temporal_max_evidence",
+        "hdtb_conceptual_family_coverage",
+        "hdtb_strict_conceptual_evidence",
+        "hdtb_weak_temporal_evidence",
+    ):
+        assert name in features
+        assert 0.0 <= features[name] <= 1.0
+
+
 def test_feature_is_not_active_without_explicit_artifact_flag():
     from scripts.evaluate_ca_rgs import active_ca_features
 
@@ -117,6 +133,27 @@ def test_hdtb_guard_requires_valid_pareto_improvement():
     assert hdtb_candidate_passes_guard({"f05": 0.703, "precision": 0.80, "auc": 0.90}, baseline, 0.002)
     assert not hdtb_candidate_passes_guard({"f05": 0.703, "precision": 0.79, "auc": 0.91}, baseline, 0.002)
     assert not hdtb_candidate_passes_guard({"f05": 0.701, "precision": 0.81, "auc": 0.91}, baseline, 0.002)
+
+
+def test_time_hdtb_residual_selects_only_a_valid_improving_feature():
+    from scripts.evaluate_ca_rgs import calibrate_time_hdtb_residual
+
+    valid = [
+        {"label": 0, "anot_score": 0.1, "hdtb_temporal_max_evidence": 0.0},
+        {"label": 0, "anot_score": 0.8, "hdtb_temporal_max_evidence": 0.0},
+        {"label": 1, "anot_score": 0.2, "hdtb_temporal_max_evidence": 1.0},
+        {"label": 1, "anot_score": 0.9, "hdtb_temporal_max_evidence": 1.0},
+    ]
+    result = calibrate_time_hdtb_residual(
+        valid,
+        valid,
+        {"weights": {"alpha": 1.0}, "threshold": 0.3},
+        (),
+        ("hdtb_temporal_max_evidence",),
+        min_valid_gain=0.0,
+    )
+    assert result["weights"]["hdtb_selected"]
+    assert result["weights"]["selected_hdtb_feature"] == "hdtb_temporal_max_evidence"
 
 
 def test_parallel_weight_search_matches_serial_search():

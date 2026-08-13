@@ -246,39 +246,70 @@ class HDTBEvidenceExtractor:
     def extract(self, edge, kind=None):
         relation_scores = []
         gap_scores = []
-        coverage = 0
+        by_family = defaultdict(lambda: {"relation": [], "gap": []})
         for pattern, gap in _patterns(self.model.index, edge, self.model.config):
             support = self.model.pattern_support.get(pattern, 0)
             if not support:
                 continue
-            coverage += 1
             target_count = self.model.target_counts[pattern].get(int(edge[1]), 0)
             # Laplace smoothing gives a stable score for unseen relations.
-            relation_scores.append((target_count + 1.0) / (support + self.model.relation_count))
+            relation_probability = (target_count + 1.0) / (support + self.model.relation_count)
+            relation_scores.append(relation_probability)
             bucket = _gap_bucket(gap, self.model.config.gap_buckets)
-            gap_scores.append(
+            gap_probability = (
                 (self.model.gap_counts[pattern].get(bucket, 0) + 1.0)
                 / (support + self.model.config.gap_buckets)
             )
-        if not coverage:
+            gap_scores.append(gap_probability)
+            by_family[pattern[0]]["relation"].append(relation_probability)
+            by_family[pattern[0]]["gap"].append(gap_probability)
+        if not relation_scores:
             return _zero_features()
         relation_probability = sum(relation_scores) / len(relation_scores)
         gap_probability = sum(gap_scores) / len(gap_scores)
-        return {
+        result = {
             "hdtb_conceptual_evidence": float(1.0 - relation_probability),
             "hdtb_temporal_evidence": float(1.0 - gap_probability),
             "hdtb_missing_evidence": float(relation_probability),
-            "hdtb_coverage": float(min(1.0, coverage / 4.0)),
+            "hdtb_coverage": float(min(1.0, len(relation_scores) / 4.0)),
+            # Means can dilute a highly diagnostic strict motif.  These are
+            # complementary multi-scale summaries, selected on valid only.
+            "hdtb_conceptual_max_evidence": float(1.0 - min(relation_scores)),
+            "hdtb_temporal_max_evidence": float(1.0 - min(gap_scores)),
+            "hdtb_conceptual_family_coverage": float(len(by_family) / len(FAMILIES)),
+            "hdtb_temporal_family_coverage": float(len(by_family) / len(FAMILIES)),
         }
+        for family in FAMILIES:
+            values = by_family[family]
+            if values["relation"]:
+                relation_mean = sum(values["relation"]) / len(values["relation"])
+                gap_mean = sum(values["gap"]) / len(values["gap"])
+                result[f"hdtb_{family}_conceptual_evidence"] = float(1.0 - relation_mean)
+                result[f"hdtb_{family}_temporal_evidence"] = float(1.0 - gap_mean)
+                result[f"hdtb_{family}_coverage"] = float(min(1.0, len(values["relation"]) / 2.0))
+            else:
+                result[f"hdtb_{family}_conceptual_evidence"] = 0.0
+                result[f"hdtb_{family}_temporal_evidence"] = 0.0
+                result[f"hdtb_{family}_coverage"] = 0.0
+        return result
 
 
 def _zero_features():
-    return {
+    result = {
         "hdtb_conceptual_evidence": 0.0,
         "hdtb_temporal_evidence": 0.0,
         "hdtb_missing_evidence": 0.0,
         "hdtb_coverage": 0.0,
+        "hdtb_conceptual_max_evidence": 0.0,
+        "hdtb_temporal_max_evidence": 0.0,
+        "hdtb_conceptual_family_coverage": 0.0,
+        "hdtb_temporal_family_coverage": 0.0,
     }
+    for family in FAMILIES:
+        result[f"hdtb_{family}_conceptual_evidence"] = 0.0
+        result[f"hdtb_{family}_temporal_evidence"] = 0.0
+        result[f"hdtb_{family}_coverage"] = 0.0
+    return result
 
 
 def write_metadata(path, model, artifact_sha256):
