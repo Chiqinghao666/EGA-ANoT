@@ -43,6 +43,28 @@ python -m pip install -r requirements.txt
 
 ## 2. 生成 ICEWS14s 实体类型文件
 
+### 2.1 外部数据集的整数 ID 规范化
+
+`Graph`、异常生成和 CA-RGS 都要求 `train.txt`、`valid.txt`、`test.txt`
+中的四元组为整数 ID。部分公开 ICEWS/GDELT 版本保留实体和关系名称，例如
+`Abdul_Kalam\tMake_statement\tIndia\t123`；不能直接用于本项目。
+
+先确认数据目录同时包含 `entity2id.txt`、`relation2id.txt`，再执行：
+
+```bash
+python scripts/prepare_anot_dataset.py --dataset ICEWS05-15
+```
+
+该命令将三个 split 原子地转换为整数四元组，并将原始命名文件保留在
+`data/ICEWS05-15/raw_named/`。如果输入本来已经是整数 ID，它不修改任何文件。
+对 GDELT 同理：
+
+```bash
+python scripts/prepare_anot_dataset.py --dataset GDELT
+```
+
+### 2.2 生成实体类型文件
+
 使用复刻作者 notebook 逻辑的脚本：
 
 ```bash
