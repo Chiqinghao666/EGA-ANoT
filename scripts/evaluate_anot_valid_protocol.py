@@ -1,4 +1,5 @@
 import argparse
+import multiprocessing as mp
 import pickle
 import sys
 from pathlib import Path
@@ -13,6 +14,36 @@ sys.path.insert(0, str(ROOT))
 
 from anomaly_detector import AnomalyDetector
 from scripts.evaluate_anot import DATASET_PARAMS, parse_bool, sigmoid
+
+
+_STATIC_SCORE_CONTEXT = None
+
+
+def _init_static_score(context):
+    global _STATIC_SCORE_CONTEXT
+    _STATIC_SCORE_CONTEXT = context
+
+
+def _collect_static_time(time):
+    detector, positives_by_time, split_c, split_t, split_m, params, max_rule, split = _STATIC_SCORE_CONTEXT
+    result = {"conceptual": ([], []), "time": ([], []), "missing": ([], [])}
+    for edge in positives_by_time.get(time, []):
+        edge = tuple(map(int, edge))
+        result["conceptual"][0].append(sigmoid(detector.score_edge(edge, hop=params['hop'], max_span=params['span'], and_or=params['and_or']))); result["conceptual"][1].append(0)
+        raw, _ = detector.score_edge_temporal(edge, hop=params['hop'], max_span=params['span_t'], and_or=params['and_or'], max_step=params['step'], aux_score=params['aux_score'], dsa=params['distribution_aware'], max_rule=max_rule, file_type=split)
+        result["time"][0].append(sigmoid(raw)); result["time"][1].append(0)
+    for edge in split_m[1].get(time, []):
+        raw = detector.score_edge_missing(tuple(map(int, edge)), hop_c=params['hop'], max_span_c=params['span'], max_span_t=params['span_m'], and_or=params['and_or'], max_step=params['step'], aux_score=params['aux_score_m'], dsa=params['distribution_aware'], max_rule=max_rule, file_type=split)
+        result["missing"][0].append(sigmoid(-raw)); result["missing"][1].append(1)
+    for edge in split_c.get(time, []):
+        result["conceptual"][0].append(sigmoid(detector.score_edge(tuple(map(int, edge)), hop=params['hop'], max_span=params['span'], and_or=params['and_or']))); result["conceptual"][1].append(1)
+    for edge in split_t.get(time, []):
+        raw, _ = detector.score_edge_temporal(tuple(map(int, edge)), hop=params['hop'], max_span=params['span_t'], and_or=params['and_or'], max_step=params['step'], aux_score=params['aux_score'], dsa=params['distribution_aware'], max_rule=max_rule, file_type=split)
+        result["time"][0].append(sigmoid(raw)); result["time"][1].append(1)
+    for edge in split_m[0].get(time, []):
+        raw = detector.score_edge_missing(tuple(map(int, edge)), hop_c=params['hop'], max_span_c=params['span'], max_span_t=params['span_m'], and_or=params['and_or'], max_step=params['step'], aux_score=params['aux_score_m'], dsa=params['distribution_aware'], max_rule=max_rule, file_type=split)
+        result["missing"][0].append(sigmoid(-raw)); result["missing"][1].append(0)
+    return result
 
 
 def f1(p, r):
@@ -86,7 +117,7 @@ def summarize_fixed(pred, y, threshold, name):
     return result
 
 
-def collect_scores(detector, dataset_dir, split, params, max_rule, update_with_positives, show_progress):
+def collect_scores(detector, dataset_dir, split, params, max_rule, update_with_positives, show_progress, num_workers=1):
     positives_by_time = group_by_time(read_facts(dataset_dir / f'{split}.txt'))
     split_c, split_t, split_m = load_split_anomalies(dataset_dir, split)
 
@@ -95,6 +126,17 @@ def collect_scores(detector, dataset_dir, split, params, max_rule, update_with_p
     pred_m, label_m = [], []
 
     iterator = sorted(split_c.keys())
+    if num_workers > 1 and not update_with_positives:
+        if 'fork' not in mp.get_all_start_methods():
+            raise RuntimeError('parallel frozen scoring requires a fork-capable POSIX runtime')
+        context = (detector, positives_by_time, split_c, split_t, split_m, params, max_rule, split)
+        with mp.get_context('fork').Pool(processes=num_workers, initializer=_init_static_score, initargs=(context,)) as pool:
+            parts = pool.imap(_collect_static_time, iterator)
+            for partial in tqdm(parts, total=len(iterator), desc=f'{split}-parallel', unit='time', disable=not show_progress):
+                for name, (scores, labels) in partial.items():
+                    {'conceptual': (pred_c, label_c), 'time': (pred_t, label_t), 'missing': (pred_m, label_m)}[name][0].extend(scores)
+                    {'conceptual': (pred_c, label_c), 'time': (pred_t, label_t), 'missing': (pred_m, label_m)}[name][1].extend(labels)
+        return {'conceptual': (np.array(pred_c), np.array(label_c)), 'time': (np.array(pred_t), np.array(label_t)), 'missing': (np.array(pred_m), np.array(label_m))}
     if show_progress:
         iterator = tqdm(iterator)
 
@@ -199,6 +241,7 @@ def main():
     parser.add_argument('--dataset', required=True)
     parser.add_argument('--data-root', default='data')
     parser.add_argument('--max-rule', type=int, default=10000)
+    parser.add_argument('--num-workers', type=int, default=1)
     parser.add_argument('--no-valid-update', action='store_true', help='Do not update rules with validation positive facts.')
     parser.add_argument('--test-update', action='store_true', help='Also update rules while scanning test positive facts.')
     parser.add_argument('--hop', type=int)
@@ -211,6 +254,10 @@ def main():
     parser.add_argument('--aux-score-m', type=parse_bool)
     parser.add_argument('--distribution-aware', type=parse_bool)
     args = parser.parse_args()
+    if args.num_workers < 1:
+        parser.error('--num-workers must be at least 1')
+    if args.num_workers > 1 and (not args.no_valid_update or args.test_update):
+        parser.error('--num-workers requires --no-valid-update and no --test-update')
 
     params = DATASET_PARAMS.get(args.dataset)
     if params is None:
@@ -249,6 +296,7 @@ def main():
         args.max_rule,
         update_with_positives=not args.no_valid_update,
         show_progress=True,
+        num_workers=args.num_workers,
     )
     thresholds = {}
     valid_summary = {}
@@ -266,6 +314,7 @@ def main():
         args.max_rule,
         update_with_positives=args.test_update,
         show_progress=True,
+        num_workers=args.num_workers,
     )
     test_summary = {}
     for name, (pred, y) in test_scores.items():
