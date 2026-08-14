@@ -30,6 +30,7 @@ from missing_support_evidence import MissingSupportEvidenceExtractor
 from protocol_guard import guard_test_evaluation
 from result_registry import (
     build_result_registry,
+    sha256_file,
     source_snapshot,
     validate_reusable_baseline_registry,
     write_result_registry,
@@ -1873,6 +1874,20 @@ def main():
             params[key] = value
 
     dataset_dir = ROOT / args.data_root / args.dataset
+    anomaly_manifest_path = dataset_dir / "anomaly_generation_manifest.json"
+    if anomaly_manifest_path.exists():
+        try:
+            anomaly_manifest = json.loads(anomaly_manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"Invalid anomaly generation manifest: {anomaly_manifest_path}") from error
+        protocol_flags["anomaly_generation_manifest_present"] = True
+        protocol_flags["anomaly_generation_manifest_path"] = str(anomaly_manifest_path)
+        protocol_flags["anomaly_generation_manifest_sha256"] = sha256_file(anomaly_manifest_path)
+        protocol_flags["anomaly_generation_time_candidate_mode"] = anomaly_manifest.get("protocol", {}).get(
+            "time_candidate_mode"
+        )
+    else:
+        protocol_flags["anomaly_generation_manifest_present"] = False
     progress_log(f"loading temporal model from {dataset_dir / 'temporal_model.pickle'}", args.show_progress)
     temporal_model = pickle.load(open(dataset_dir / "temporal_model.pickle", "rb"))
     detector = AnomalyDetector(temporal_model)

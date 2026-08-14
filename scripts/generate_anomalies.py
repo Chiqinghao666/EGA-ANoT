@@ -1,4 +1,6 @@
 import argparse
+import hashlib
+import json
 import pickle
 import random
 from collections import defaultdict
@@ -21,12 +23,9 @@ TIME_SPAN_BY_DATASET = {
 
 
 def resolve_time_candidate_mode(dataset, requested_mode):
-    """Choose the dataset default unless the CLI explicitly selected a mode."""
-    if requested_mode is not None:
-        return requested_mode
-    if dataset.upper() in {'YAGO', 'YAGO11K'}:
-        return 'before_span'
-    return 'early'
+    """Return the ANoT-compatible default unless the CLI explicitly overrides it."""
+    del dataset
+    return requested_mode if requested_mode is not None else 'early'
 
 
 def build_arg_parser():
@@ -42,7 +41,7 @@ def build_arg_parser():
         '--time-candidate-mode',
         choices=['early', 'before_span', 'all_before'],
         default=None,
-        help='Training timestamps for generated time errors. Defaults to before_span for YAGO/YAGO11k and early otherwise.',
+        help='Time-error source timestamps. Defaults to the original ANoT early pool for every dataset.',
     )
     parser.add_argument('--debug-time-candidates', action='store_true', help='Print per-timestamp time-error candidate statistics.')
     return parser
@@ -66,6 +65,59 @@ def read_split(path):
             triples.add((s, r, o))
             by_time[t].add((s, r, o))
     return dict(by_time), triples
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def count_items(mapping):
+    return sum(len(items) for items in mapping.values())
+
+
+def build_generation_manifest(dataset_dir, args, time_span, data, valid_c, valid_t, valid_m, test_c, test_t, test_m):
+    input_names = ('train.txt', 'valid.txt', 'test.txt')
+    output_names = (
+        'test_and_valid_triples.pickle',
+        'conceptual_errors.pickle',
+        'conceptual_errors_new.pickle',
+        'time_errors.pickle',
+        'missing_errors.pickle',
+    )
+    return {
+        'schema_version': 1,
+        'dataset': args.dataset,
+        'protocol': {
+            'seed': args.seed,
+            'conceptual_ratio': args.conceptual_ratio,
+            'time_ratio': args.time_ratio,
+            'missing_ratio': args.missing_ratio,
+            'time_span': time_span,
+            'time_candidate_mode': args.time_candidate_mode,
+        },
+        'inputs': {name: {'sha256': sha256_file(dataset_dir / name)} for name in input_names},
+        'outputs': {name: {'sha256': sha256_file(dataset_dir / name)} for name in output_names},
+        'counts': {
+            'valid': {
+                'positive_facts': count_items(data['valid_by_time']),
+                'conceptual_errors': count_items(valid_c),
+                'time_errors': count_items(valid_t),
+                'missing_positive_errors': count_items(valid_m[1]),
+                'missing_negative_errors': count_items(valid_m[0]),
+            },
+            'test': {
+                'positive_facts': count_items(data['test_by_time']),
+                'conceptual_errors': count_items(test_c),
+                'time_errors': count_items(test_t),
+                'missing_positive_errors': count_items(test_m[1]),
+                'missing_negative_errors': count_items(test_m[0]),
+            },
+        },
+    }
 
 
 def load_dataset(dataset_dir):
@@ -242,10 +294,8 @@ def main():
     time_span = args.time_span or TIME_SPAN_BY_DATASET.get(args.dataset, 200)
     data = load_dataset(dataset_dir)
 
-    pickle.dump(
-        [data['valid_by_time'], data['test_by_time']],
-        open(dataset_dir / 'test_and_valid_triples.pickle', 'wb'),
-    )
+    with (dataset_dir / 'test_and_valid_triples.pickle').open('wb') as handle:
+        pickle.dump([data['valid_by_time'], data['test_by_time']], handle)
 
     valid_c, valid_t, valid_m, _, _ = generate_for_split(
         data['valid_by_time'], data, args.conceptual_ratio, args.time_ratio, args.missing_ratio, time_span,
@@ -256,10 +306,21 @@ def main():
         time_candidate_mode=args.time_candidate_mode
     )
 
-    pickle.dump([valid_c, test_c], open(dataset_dir / 'conceptual_errors.pickle', 'wb'))
-    pickle.dump([valid_c, test_c], open(dataset_dir / 'conceptual_errors_new.pickle', 'wb'))
-    pickle.dump([valid_t, test_t], open(dataset_dir / 'time_errors.pickle', 'wb'))
-    pickle.dump([[valid_m[0], valid_m[1]], [test_m[0], test_m[1]]], open(dataset_dir / 'missing_errors.pickle', 'wb'))
+    with (dataset_dir / 'conceptual_errors.pickle').open('wb') as handle:
+        pickle.dump([valid_c, test_c], handle)
+    with (dataset_dir / 'conceptual_errors_new.pickle').open('wb') as handle:
+        pickle.dump([valid_c, test_c], handle)
+    with (dataset_dir / 'time_errors.pickle').open('wb') as handle:
+        pickle.dump([valid_t, test_t], handle)
+    with (dataset_dir / 'missing_errors.pickle').open('wb') as handle:
+        pickle.dump([[valid_m[0], valid_m[1]], [test_m[0], test_m[1]]], handle)
+
+    manifest_path = dataset_dir / 'anomaly_generation_manifest.json'
+    manifest = build_generation_manifest(
+        dataset_dir, args, time_span, data, valid_c, valid_t, valid_m, test_c, test_t, test_m
+    )
+    with manifest_path.open('w', encoding='utf-8') as handle:
+        json.dump(manifest, handle, indent=2, sort_keys=True)
 
     print('dataset:', args.dataset)
     print('seed:', args.seed)
@@ -268,6 +329,8 @@ def main():
     print('conceptual_ratio:', args.conceptual_ratio)
     print('time_ratio:', args.time_ratio)
     print('missing_ratio:', args.missing_ratio)
+    print('manifest_path:', manifest_path)
+    print('manifest_sha256:', sha256_file(manifest_path))
     print_split_summary('valid', valid_c, valid_t, valid_m, sum(len(v) for v in data['valid_by_time'].values()))
     print_split_summary('test', test_c, test_t, test_m, total_pos)
     print('test_positive_triples:', total_pos)

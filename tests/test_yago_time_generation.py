@@ -18,19 +18,17 @@ def _time_data():
     }
 
 
-def test_yago_implicit_mode_uses_before_span_and_exceeds_early_pool():
+def test_yago_implicit_mode_uses_original_early_pool():
     data = _time_data()
     implicit_mode = resolve_time_candidate_mode("YAGO", None)
 
     yago_stats = inspect_time_error_candidates(
         {(1, 1, 1)}, data, 1.0, 100, set(), 50, implicit_mode
     )
-    early_stats = inspect_time_error_candidates(
-        {(1, 1, 1)}, data, 1.0, 100, set(), 50, "early"
-    )
 
-    assert implicit_mode == "before_span"
-    assert yago_stats["available"] > early_stats["available"]
+    assert implicit_mode == "early"
+    assert yago_stats["candidate_times"] == 10
+    assert yago_stats["available"] == 10
 
 
 def test_explicit_early_mode_keeps_the_legacy_fixed_pool_for_yago():
@@ -46,7 +44,8 @@ def test_explicit_early_mode_keeps_the_legacy_fixed_pool_for_yago():
     assert stats["available"] == 10
 
 
-def test_explicit_candidate_mode_takes_priority_over_dataset_default():
+def test_explicit_candidate_mode_takes_priority_over_default():
+    assert resolve_time_candidate_mode("YAGO11k", "before_span") == "before_span"
     assert resolve_time_candidate_mode("YAGO11k", "all_before") == "all_before"
     assert resolve_time_candidate_mode("ICEWS14s", None) == "early"
-    assert parse_args(["--dataset", "YAGO11k"]).time_candidate_mode == "before_span"
+    assert parse_args(["--dataset", "YAGO11k"]).time_candidate_mode == "early"

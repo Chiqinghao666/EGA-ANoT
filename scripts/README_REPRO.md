@@ -215,4 +215,26 @@ safe_anot_outputs/
 
 ## 可选：YAGO
 
-这些脚本也支持 `YAGO`。如果要跑 YAGO，把命令中的 `ICEWS14s` 替换为 `YAGO` 即可；评估脚本内部已经包含对应数据集的默认参数。
+本仓库的 `data/YAGO` 与 ANoT 作者公开仓库的 YAGO 输入文件一致。为与作者公开的时间异常构造协议对齐，必须先按下面命令重新生成异常文件：
+
+```bash
+mkdir -p logs
+PYTHONUNBUFFERED=1 python scripts/generate_anomalies.py \
+  --dataset YAGO \
+  --seed 42 \
+  --conceptual-ratio 0.6 \
+  --time-ratio 0.3 \
+  --missing-ratio 0.6 \
+  --time-span 50 \
+  --time-candidate-mode early \
+  2>&1 | tee logs/yago_original_anomalies_$(date +%Y%m%d_%H%M%S).log
+```
+
+该命令固定从训练集最早的 10 个时间点抽取 Time errors 的错位来源。完成后检查输出中的：
+
+```text
+time_candidate_mode: early
+manifest_path: data/YAGO/anomaly_generation_manifest.json
+```
+
+`before_span` 和 `all_before` 仅适用于额外研究性实验；它们改变了时间异常的分布，不能直接与原版 ANoT 的 YAGO 结果比较。之后运行 AnoT 或 CA-RGS 时，使用现有的 `YAGO` 参数即可。
