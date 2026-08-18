@@ -1,5 +1,6 @@
 import json
 import math
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -71,6 +72,11 @@ class TrainFactSupportMiner:
         for mapping in (self.pair_history, self.subject_history, self.object_history):
             for key, values in mapping.items():
                 mapping[key] = sorted(values, key=lambda item: item[3])
+        self.history_times = {
+            id(values): tuple(int(event[3]) for event in values)
+            for mapping in (self.pair_history, self.subject_history, self.object_history)
+            for values in mapping.values()
+        }
 
     def _labels(self, node: int) -> Tuple[int, ...]:
         return tuple(int(label) for label in self.graph.node_to_labels.get(int(node), ()))
@@ -98,13 +104,13 @@ class TrainFactSupportMiner:
         return self._target_rules(event)
 
     def _recent_events(self, values: Sequence[Event], current_time: int) -> List[Event]:
+        if not values:
+            return []
         lower = int(current_time) - self.config.max_context_gap
-        result = [
-            event
-            for event in values
-            if lower <= int(event[3]) < int(current_time)
-        ]
-        return result[-self.config.max_context_events_per_role :]
+        times = self.history_times[id(values)]
+        start = bisect_left(times, lower)
+        end = bisect_left(times, int(current_time))
+        return values[max(start, end - self.config.max_context_events_per_role) : end]
 
     def _context_patterns(self, target: Event) -> List[ContextKey]:
         src, _, dst, time, direction = target

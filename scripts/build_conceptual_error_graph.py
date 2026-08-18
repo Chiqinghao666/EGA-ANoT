@@ -57,6 +57,12 @@ def main():
     write_conceptual_rules_json(json_path, rules)
     write_conceptual_rules_csv(csv_path, rules)
     write_conceptual_report(report_path, report)
+    if not rules:
+        print(
+            "[warning] No conceptual candidates were produced. "
+            "Check that the temporal model contains typed atomic rules and that data/<dataset>/types*.txt matches the model.",
+            flush=True,
+        )
     print(json.dumps({
         "dataset": args.dataset,
         "candidate_rules": len(rules),
